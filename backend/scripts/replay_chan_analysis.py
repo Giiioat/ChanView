@@ -56,8 +56,7 @@ def main() -> None:
     old_signatures = [_signature(pen) for pen in old_pens]
     new_signatures = [_signature(pen) for pen in new_pens]
     changed_positions = sum(
-        old != new
-        for old, new in zip(old_signatures, new_signatures)
+        old != new for old, new in zip(old_signatures, new_signatures)
     ) + abs(len(old_signatures) - len(new_signatures))
     directions = Counter(pen["direction"] for pen in new_pens)
     shared_pairs = sum(
@@ -67,6 +66,13 @@ def main() -> None:
     same_direction_pairs = sum(
         previous["direction"] == current["direction"]
         for previous, current in zip(new_pens, new_pens[1:])
+    )
+    center_gaps = [
+        pen["end_center_index"] - pen["start_center_index"]
+        for pen in new_pens
+    ]
+    provisional_count = sum(
+        pen["status"] == "provisional" for pen in new_pens
     )
 
     print(json.dumps({
@@ -81,10 +87,14 @@ def main() -> None:
         "new_pen_count": len(new_pens),
         "up_pen_count": directions.get("up", 0),
         "down_pen_count": directions.get("down", 0),
+        "provisional_pen_count": provisional_count,
+        "minimum_center_gap": min(center_gaps) if center_gaps else None,
         "shared_endpoint_pairs": shared_pairs,
         "expected_endpoint_pairs": max(0, len(new_pens) - 1),
         "same_direction_pairs": same_direction_pairs,
         "changed_pen_positions_vs_saved_result": changed_positions,
+        "first_pen": new_pens[0] if new_pens else None,
+        "last_pen": new_pens[-1] if new_pens else None,
     }, ensure_ascii=False, indent=2))
 
 

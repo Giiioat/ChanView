@@ -15,9 +15,7 @@ REAL_DATASET = (
 
 def test_real_market_dataset_produces_a_continuous_pen_chain():
     saved = json.loads(REAL_DATASET.read_text(encoding="utf-8"))
-    raw_klines = [
-        Kline.model_validate(item) for item in saved["raw_klines"]
-    ]
+    raw_klines = [Kline.model_validate(item) for item in saved["raw_klines"]]
 
     result = analyze_klines(raw_klines)
     metadata = result["metadata"]
@@ -33,6 +31,11 @@ def test_real_market_dataset_produces_a_continuous_pen_chain():
     assert metadata["fractal_count"] == 231
     assert len(fractals) == 231
 
+    # Stable snapshot for this fixed raw dataset and PEN-V1 algorithm version.
+    assert len(pens) == 51
+    assert sum(pen["direction"] == PenDirection.UP.value for pen in pens) == 26
+    assert sum(pen["direction"] == PenDirection.DOWN.value for pen in pens) == 25
+
     for pen in pens:
         start = fractals[pen["start_fractal_index"]]
         end = fractals[pen["end_fractal_index"]]
@@ -46,12 +49,11 @@ def test_real_market_dataset_produces_a_continuous_pen_chain():
         assert previous["direction"] != current["direction"]
 
     directions = [pen["direction"] for pen in pens]
-    assert all(
-        left != right for left, right in zip(directions, directions[1:])
-    )
+    assert all(left != right for left, right in zip(directions, directions[1:]))
     assert set(directions).issubset(
         {PenDirection.UP.value, PenDirection.DOWN.value}
     )
+    assert all(pen["status"] == "confirmed" for pen in pens)
 
     # Keep useful before/after diagnostics in the CI log.
     old_pens = saved.get("pens", [])
