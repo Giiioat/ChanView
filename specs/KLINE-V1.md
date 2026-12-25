@@ -111,12 +111,17 @@ class Direction(str, Enum):
 class NormalizedKline(BaseModel):
     high: Decimal
     low: Decimal
-    direction: Direction
+    direction: Direction | None = None
     start_raw_index: int
     end_raw_index: int
     start_date: date
     end_date: date
     raw_count: int
+
+class NormalizationResult(BaseModel):
+    bars: tuple[NormalizedKline, ...]
+    direction_initialized: bool
+    initial_direction: Direction | None = None
 ```
 
 字段语义：
