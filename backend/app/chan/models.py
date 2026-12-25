@@ -1,0 +1,46 @@
+from datetime import date
+from decimal import Decimal
+from enum import Enum
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Direction(str, Enum):
+    UP = "up"
+    DOWN = "down"
+
+
+class NormalizedKline(BaseModel):
+    """A price range formed from one or more consecutive raw klines."""
+
+    model_config = ConfigDict(frozen=True)
+
+    high: Decimal
+    low: Decimal
+    direction: Direction | None = None
+    start_raw_index: int = Field(ge=0)
+    end_raw_index: int = Field(ge=0)
+    start_date: date
+    end_date: date
+    raw_count: int = Field(ge=1)
+
+    def __init__(self, **data):
+        super().__init__(**data)
+        if self.high < self.low:
+            raise ValueError("high must be >= low")
+        if self.end_raw_index < self.start_raw_index:
+            raise ValueError("end_raw_index must be >= start_raw_index")
+        if self.raw_count != self.end_raw_index - self.start_raw_index + 1:
+            raise ValueError("raw_count must match the inclusive raw index range")
+        if self.end_date < self.start_date:
+            raise ValueError("end_date must be >= start_date")
+
+
+class NormalizationResult(BaseModel):
+    """Normalized bars plus the direction-bootstrap status."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bars: tuple[NormalizedKline, ...]
+    direction_initialized: bool
+    initial_direction: Direction | None = None
