@@ -40,9 +40,9 @@ def test_trace_explains_same_kind_compression_with_kept_index():
         make(6, FractalKind.TOP, 22, 15),
         make(10, FractalKind.BOTTOM, 12, 7),
     ])
-    removed = next(x for x in trace if x["fractal_index"] == 0)
-    assert removed["action"] == "removed_by_compression"
-    assert removed["kept_fractal_index"] == 1
+    removed = [x for x in trace if x["fractal_index"] == 0 and x["action"] == "removed_by_compression"]
+    assert len(removed) == 1
+    assert removed[0]["kept_fractal_index"] == 1
 
 
 def test_trace_marks_unresolved_tail_pending():
