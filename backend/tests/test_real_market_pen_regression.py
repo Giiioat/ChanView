@@ -21,6 +21,7 @@ def test_real_market_dataset_produces_a_continuous_pen_chain():
     metadata = result["metadata"]
     pens = result["pens"]
     fractals = result["fractals"]
+    pen_trace = result["pen_trace"]
 
     # Guard the replay input: this is the exact 600000 qfq dataset previously
     # reviewed, not a newly downloaded or silently changed market-data sample.
@@ -30,6 +31,9 @@ def test_real_market_dataset_produces_a_continuous_pen_chain():
     assert metadata["normalized_kline_count"] == 534
     assert metadata["fractal_count"] == 231
     assert len(fractals) == 231
+    assert metadata["pen_trace_event_count"] == len(pen_trace)
+    assert {event["fractal_index"] for event in pen_trace} == set(range(len(fractals)))
+    assert all({"action", "reason", "center_index", "kind", "date", "price"} <= event.keys() for event in pen_trace)
 
     # Stable snapshot for this fixed raw dataset and PEN-V1 algorithm version.
     assert len(pens) == 51
