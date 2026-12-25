@@ -251,3 +251,24 @@ def test_all_emitted_pens_form_one_continuous_alternating_chain():
         assert previous.end_fractal_index == current.start_fractal_index
         assert previous.end_center_index == current.start_center_index
         assert previous.direction is not current.direction
+
+
+def test_short_reversal_can_replace_down_pen_bottom_endpoint():
+    result = build_pens([
+        fractal(2, FractalKind.TOP, 20, 14),       # initial DOWN start
+        fractal(6, FractalKind.BOTTOM, 12, 8),     # initial DOWN endpoint
+        fractal(9, FractalKind.TOP, 22, 15),       # short pending reversal
+        fractal(11, FractalKind.BOTTOM, 11, 6),    # lower low replaces endpoint
+        fractal(15, FractalKind.TOP, 25, 18),      # valid UP endpoint
+    ])
+
+    assert len(result) == 2
+    down, up = result
+    assert down.direction is PenDirection.DOWN
+    assert down.start_center_index == 2
+    assert down.end_center_index == 11
+    assert down.end_price == Decimal("6")
+    assert up.direction is PenDirection.UP
+    assert up.start_fractal_index == down.end_fractal_index
+    assert up.start_center_index == 11
+    assert up.end_center_index == 15
