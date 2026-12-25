@@ -14,8 +14,8 @@ class FakeCache:
 
     def put(self, records):
         self.put_calls += 1
-        for record in records:
-            self.items[(record.symbol, record.timeframe, record.adjust, date(2024, 1, 1), date(2024, 1, 5))] = records
+        key = ("600000", "daily", "qfq", date(2024, 1, 1), date(2024, 1, 5))
+        self.items[key] = records
 
 
 class FakeProvider:
@@ -36,12 +36,17 @@ class FakeProvider:
 def test_market_service_normalizes_provider_rows_and_caches():
     provider, cache = FakeProvider(), FakeCache()
     service = MarketDataService(provider=provider, cache=cache)
-    rows = service.get_klines("600000", date(2024, 1, 1), date(2024, 1, 5))
+    start, end = date(2024, 1, 1), date(2024, 1, 5)
+    rows = service.get_klines("600000", start, end)
     assert len(rows) == 1
     assert rows[0].symbol == "600000"
     assert str(rows[0].close) == "10.5"
     assert rows[0].adjust == "qfq"
     assert cache.put_calls == 1
+
+    cached_rows = service.get_klines("600000", start, end)
+    assert cached_rows == rows
+    assert provider.calls == 1
 
 
 def test_symbol_search_maps_provider_result():

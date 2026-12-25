@@ -29,7 +29,7 @@ class AkShareProvider(MarketDataProvider):
             raise RuntimeError(f"AkShare response missing columns: {missing}")
         return frame[columns].copy()
 
-    def search_symbols(self, keyword: str) -> list[dict[str, str]]:
+    def search_symbols(self, keyword: str = "") -> list[dict[str, str]]:
         frame = ak.stock_info_a_code_name()
         if frame is None or frame.empty:
             return []
@@ -46,11 +46,13 @@ class AkShareProvider(MarketDataProvider):
         results = []
         for row in frame.head(30).to_dict(orient="records"):
             symbol = str(row["symbol"]).zfill(6)
-            results.append({
-                "symbol": symbol,
-                "name": str(row["name"]),
-                "exchange": "SH" if symbol.startswith(("6", "9")) else "SZ",
-            })
+            if symbol.startswith(("6", "9")):
+                exchange = "SH"
+            elif symbol.startswith(("4", "8")):
+                exchange = "BJ"
+            else:
+                exchange = "SZ"
+            results.append({"symbol": symbol, "name": str(row["name"]), "exchange": exchange})
         return results
 
     @staticmethod
