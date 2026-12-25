@@ -20,6 +20,16 @@ class FractalStatus(str, Enum):
     CONFIRMED = "confirmed"
 
 
+class PenDirection(str, Enum):
+    UP = "up"
+    DOWN = "down"
+
+
+class PenStatus(str, Enum):
+    PROVISIONAL = "provisional"
+    CONFIRMED = "confirmed"
+
+
 class NormalizedKline(BaseModel):
     """A price range formed from one or more consecutive raw klines."""
 
@@ -92,4 +102,54 @@ class Fractal(BaseModel):
                 raise ValueError("provisional fractal cannot have confirmation_index")
         elif self.confirmation_index != self.right_index + 1:
             raise ValueError("confirmed fractal confirmation_index must close right bar")
+        return self
+
+
+class Pen(BaseModel):
+    """A stroke connecting two opposite, valid fractal endpoints."""
+
+    model_config = ConfigDict(frozen=True)
+
+    direction: PenDirection
+    start_fractal_index: int = Field(ge=0)
+    end_fractal_index: int = Field(ge=0)
+    start_center_index: int = Field(ge=1)
+    end_center_index: int = Field(ge=1)
+    start_kind: FractalKind
+    end_kind: FractalKind
+    start_price: Decimal
+    end_price: Decimal
+    start_raw_start_index: int = Field(ge=0)
+    start_raw_end_index: int = Field(ge=0)
+    end_raw_start_index: int = Field(ge=0)
+    end_raw_end_index: int = Field(ge=0)
+    start_date: date
+    end_date: date
+    status: PenStatus
+    confirmation_index: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_pen(self):
+        if self.end_fractal_index <= self.start_fractal_index:
+            raise ValueError("pen end fractal must follow start fractal")
+        if self.end_center_index - self.start_center_index < 4:
+            raise ValueError("pen endpoints must be at least 4 normalized bars apart")
+        if self.start_raw_end_index < self.start_raw_start_index:
+            raise ValueError("start fractal raw range is invalid")
+        if self.end_raw_end_index < self.end_raw_start_index:
+            raise ValueError("end fractal raw range is invalid")
+        if self.end_date < self.start_date:
+            raise ValueError("pen end date must not precede start date")
+        if self.end_price <= self.start_price:
+            raise ValueError("pen must have a strictly positive price amplitude")
+        if self.start_kind is FractalKind.BOTTOM:
+            if self.end_kind is not FractalKind.TOP or self.direction is not PenDirection.UP:
+                raise ValueError("bottom-to-top pen must have UP direction")
+        elif self.end_kind is not FractalKind.BOTTOM or self.direction is not PenDirection.DOWN:
+            raise ValueError("top-to-bottom pen must have DOWN direction")
+        if self.status is PenStatus.PROVISIONAL:
+            if self.confirmation_index is not None:
+                raise ValueError("provisional pen cannot have confirmation_index")
+        elif self.confirmation_index is None:
+            raise ValueError("confirmed pen requires confirmation_index")
         return self
