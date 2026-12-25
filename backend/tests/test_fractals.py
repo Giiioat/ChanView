@@ -78,7 +78,8 @@ def test_equal_boundaries_do_not_form_top(values):
 
 def test_high_only_or_low_only_extreme_is_not_a_fractal():
     high_only = [bar(0, 10, 5), bar(1, 15, 6), bar(2, 12, 7)]
-    low_only = [bar(0, 10, 5), bar(1, 9, 1), bar(2, 11, 2)]
+    # The center has the lowest low, but its high is between the neighbors.
+    low_only = [bar(0, 10, 5), bar(1, 11, 1), bar(2, 12, 2)]
     assert detect_fractals(high_only) == ()
     assert detect_fractals(low_only) == ()
 
@@ -141,6 +142,7 @@ def test_prices_are_compared_as_decimal():
         bar(0, "10.10", "5.10"),
         bar(1, "12.20", "7.20"),
         bar(2, "15.30", "9.30"),
+        bar(3, "13.40", "8.40"),
     ])
     assert result[0].high == Decimal("15.30")
     assert isinstance(result[0].high, Decimal)
