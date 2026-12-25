@@ -29,3 +29,23 @@ http://localhost:8000/frontend/pen_review.html
 
 默认数据文件：`backend/results/chan_600000_2024-01-01_2026-12-25_replayed.json`。
 页面只负责呈现当前 PEN-V1 输出，不重新计算笔，也不代表算法已通过人工形态审查。
+
+
+## 查看分型的 PEN-V1 决策原因
+
+审查页支持点击图中的分型标记，查看该分型在笔状态机中的事件、原因、中心间距及关联锚点/候选分型。
+
+为了确保页面展示的是当前代码版本生成的 Trace，先在仓库根目录运行：
+
+```bash
+cd backend
+python -m scripts.replay_chan_analysis
+```
+
+该命令离线读取仓库保存的原始行情数据，重新生成 `backend/results/chan_600000_2024-01-01_2026-12-25_replayed.json`，其中包含 `pen_trace`。然后在仓库根目录启动静态服务：
+
+```bash
+python -m http.server 8000
+```
+
+打开 `http://localhost:8000/frontend/pen_review.html`。若未重新生成带 Trace 的 JSON，页面仍可查看 K 线、笔和分型，但分型详情会提示缺少 Trace 数据。
