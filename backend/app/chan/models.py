@@ -10,6 +10,16 @@ class Direction(str, Enum):
     DOWN = "down"
 
 
+class FractalKind(str, Enum):
+    TOP = "top"
+    BOTTOM = "bottom"
+
+
+class FractalStatus(str, Enum):
+    PROVISIONAL = "provisional"
+    CONFIRMED = "confirmed"
+
+
 class NormalizedKline(BaseModel):
     """A price range formed from one or more consecutive raw klines."""
 
@@ -45,3 +55,41 @@ class NormalizationResult(BaseModel):
     bars: tuple[NormalizedKline, ...]
     direction_initialized: bool
     initial_direction: Direction | None = None
+
+
+class Fractal(BaseModel):
+    """A three-bar local extremum on normalized klines."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: FractalKind
+    center_index: int = Field(ge=1)
+    left_index: int = Field(ge=0)
+    right_index: int = Field(ge=2)
+    center_start_raw_index: int = Field(ge=0)
+    center_end_raw_index: int = Field(ge=0)
+    center_start_date: date
+    center_end_date: date
+    high: Decimal
+    low: Decimal
+    status: FractalStatus
+    confirmation_index: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_fractal_metadata(self):
+        if self.left_index != self.center_index - 1:
+            raise ValueError("left_index must immediately precede center_index")
+        if self.right_index != self.center_index + 1:
+            raise ValueError("right_index must immediately follow center_index")
+        if self.center_end_raw_index < self.center_start_raw_index:
+            raise ValueError("center raw index range is invalid")
+        if self.center_end_date < self.center_start_date:
+            raise ValueError("center date range is invalid")
+        if self.high < self.low:
+            raise ValueError("fractal high must be >= low")
+        if self.status is FractalStatus.PROVISIONAL:
+            if self.confirmation_index is not None:
+                raise ValueError("provisional fractal cannot have confirmation_index")
+        elif self.confirmation_index != self.right_index + 1:
+            raise ValueError("confirmed fractal confirmation_index must close right bar")
+        return self
