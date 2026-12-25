@@ -2,7 +2,7 @@ from datetime import date
 from decimal import Decimal
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Direction(str, Enum):
@@ -24,8 +24,8 @@ class NormalizedKline(BaseModel):
     end_date: date
     raw_count: int = Field(ge=1)
 
-    def __init__(self, **data):
-        super().__init__(**data)
+    @model_validator(mode="after")
+    def validate_range_metadata(self):
         if self.high < self.low:
             raise ValueError("high must be >= low")
         if self.end_raw_index < self.start_raw_index:
@@ -34,6 +34,7 @@ class NormalizedKline(BaseModel):
             raise ValueError("raw_count must match the inclusive raw index range")
         if self.end_date < self.start_date:
             raise ValueError("end_date must be >= start_date")
+        return self
 
 
 class NormalizationResult(BaseModel):
