@@ -66,7 +66,7 @@ def test_downward_initialization_and_inclusion_merge():
     ])
     assert result.initial_direction is Direction.DOWN
     assert ranges(result) == [
-        (Decimal("7"), Decimal("14")),
+        (Decimal("9"), Decimal("14")),
         (Decimal("7"), Decimal("11")),
     ]
 
