@@ -140,13 +140,18 @@ class Pen(BaseModel):
             raise ValueError("end fractal raw range is invalid")
         if self.end_date < self.start_date:
             raise ValueError("pen end date must not precede start date")
-        if self.end_price <= self.start_price:
-            raise ValueError("pen must have a strictly positive price amplitude")
         if self.start_kind is FractalKind.BOTTOM:
             if self.end_kind is not FractalKind.TOP or self.direction is not PenDirection.UP:
                 raise ValueError("bottom-to-top pen must have UP direction")
-        elif self.end_kind is not FractalKind.BOTTOM or self.direction is not PenDirection.DOWN:
-            raise ValueError("top-to-bottom pen must have DOWN direction")
+            if self.end_price <= self.start_price:
+                raise ValueError("UP pen end_price must be greater than start_price")
+        elif self.start_kind is FractalKind.TOP:
+            if self.end_kind is not FractalKind.BOTTOM or self.direction is not PenDirection.DOWN:
+                raise ValueError("top-to-bottom pen must have DOWN direction")
+            if self.end_price >= self.start_price:
+                raise ValueError("DOWN pen end_price must be less than start_price")
+        else:
+            raise ValueError("unsupported pen start fractal kind")
         if self.status is PenStatus.PROVISIONAL:
             if self.confirmation_index is not None:
                 raise ValueError("provisional pen cannot have confirmation_index")

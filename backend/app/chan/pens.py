@@ -91,7 +91,9 @@ def build_pens(fractals: Sequence[Fractal]) -> tuple[Pen, ...]:
             start_price = start.high
             end_price = end.low
 
-        if end_price <= start_price:
+        if direction is PenDirection.UP and end_price <= start_price:
+            continue
+        if direction is PenDirection.DOWN and end_price >= start_price:
             continue
 
         confirmed = (
