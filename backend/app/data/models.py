@@ -1,9 +1,11 @@
 from datetime import date
 from decimal import Decimal
 from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Adjustment = Literal["qfq", "hfq", ""]
+
 
 class Kline(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -26,3 +28,9 @@ class Kline(BaseModel):
         if self.low > min(self.open, self.close, self.high):
             raise ValueError("low must be <= open, close and high")
         return self
+
+
+class SymbolInfo(BaseModel):
+    symbol: str
+    name: str
+    exchange: str | None = None
