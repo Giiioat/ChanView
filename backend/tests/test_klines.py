@@ -132,15 +132,23 @@ def test_multiple_inclusions_keep_merging_same_normalized_bar():
     assert (merged.start_raw_index, merged.end_raw_index, merged.raw_count) == (1, 3, 3)
 
 
-def test_direction_changes_when_next_non_inclusive_bar_reverses():
+def test_direction_changes_on_new_bar_after_reversal():
     result = normalize_klines([
         make_kline(0, 10, 5),
         make_kline(1, 12, 7),
         make_kline(2, 14, 9),
         make_kline(3, 11, 6),
     ])
+    # The reversal bar is a new, separate normalized bar. The preceding
+    # peak bar retains the UP direction that formed it.
+    assert ranges(result) == [
+        (Decimal("5"), Decimal("10")),
+        (Decimal("7"), Decimal("12")),
+        (Decimal("9"), Decimal("14")),
+        (Decimal("6"), Decimal("11")),
+    ]
     assert [bar.direction for bar in result.bars] == [
-        Direction.UP, Direction.UP, Direction.DOWN
+        Direction.UP, Direction.UP, Direction.UP, Direction.DOWN
     ]
 
 

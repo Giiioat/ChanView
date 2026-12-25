@@ -16,7 +16,7 @@ class AkShareProvider(MarketDataProvider):
         code = self._validate_symbol(symbol)
         if adjust not in ("qfq", "hfq", ""):
             raise ValueError("adjust must be qfq, hfq, or empty")
-        frame = ak.stock_zh_a_hist(
+        frame = ak.stock_zh_a_hist_em(
             symbol=code, period="daily", start_date=start.strftime("%Y%m%d"),
             end_date=end.strftime("%Y%m%d"), adjust=adjust,
         )
