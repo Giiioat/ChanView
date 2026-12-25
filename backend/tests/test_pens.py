@@ -108,7 +108,7 @@ def test_center_distance_three_is_rejected_and_four_is_accepted():
     assert len(accepted) == 1
 
 
-def test_invalid_pair_is_not_bridged_but_next_pair_is_checked():
+def test_first_valid_pair_is_selected_after_invalid_prefix_pair():
     result = build_pens([
         fractal(2, FractalKind.TOP, 20, 14),
         fractal(5, FractalKind.BOTTOM, 12, 8),  # too close to first
@@ -120,7 +120,7 @@ def test_invalid_pair_is_not_bridged_but_next_pair_is_checked():
     assert result[0].direction is PenDirection.UP
 
 
-def test_adjacent_pens_can_share_endpoint_fractal():
+def test_adjacent_pens_share_endpoint_and_alternate_direction():
     result = build_pens([
         fractal(2, FractalKind.BOTTOM, 12, 8),
         fractal(6, FractalKind.TOP, 20, 14),
@@ -132,6 +132,57 @@ def test_adjacent_pens_can_share_endpoint_fractal():
         PenDirection.UP,
         PenDirection.DOWN,
     ]
+
+
+def test_short_reversal_is_pending_and_more_extreme_same_kind_revises_shared_endpoint():
+    result = build_pens([
+        fractal(2, FractalKind.BOTTOM, 12, 8),   # A: initial bottom
+        fractal(6, FractalKind.TOP, 20, 14),     # B: initial UP endpoint
+        fractal(9, FractalKind.BOTTOM, 11, 7),   # C: gap 3, pending
+        fractal(11, FractalKind.TOP, 23, 16),    # D: higher top replaces B
+        fractal(15, FractalKind.BOTTOM, 10, 6),  # E: valid DOWN endpoint
+    ])
+
+    assert len(result) == 2
+    up, down = result
+    assert up.direction is PenDirection.UP
+    assert up.start_center_index == 2
+    assert up.end_center_index == 11
+    assert up.end_price == Decimal("23")
+    assert down.direction is PenDirection.DOWN
+    assert down.start_fractal_index == up.end_fractal_index
+    assert down.start_center_index == 11
+    assert down.end_center_index == 15
+    assert [pen.direction for pen in result] == [
+        PenDirection.UP,
+        PenDirection.DOWN,
+    ]
+
+
+def test_less_extreme_same_kind_candidate_does_not_replace_active_endpoint():
+    result = build_pens([
+        fractal(2, FractalKind.BOTTOM, 12, 8),
+        fractal(6, FractalKind.TOP, 20, 14),
+        fractal(9, FractalKind.BOTTOM, 11, 7),   # too close
+        fractal(11, FractalKind.TOP, 19, 13),    # lower high; keep B
+        fractal(15, FractalKind.BOTTOM, 10, 6),
+    ])
+
+    assert len(result) == 2
+    assert result[0].end_center_index == 6
+    assert result[1].start_center_index == 6
+    assert result[1].end_center_index == 15
+
+
+def test_unresolved_pending_tail_does_not_create_a_disconnected_pen():
+    result = build_pens([
+        fractal(2, FractalKind.BOTTOM, 12, 8),
+        fractal(6, FractalKind.TOP, 20, 14),
+        fractal(9, FractalKind.BOTTOM, 11, 7),  # too close, no resolver yet
+    ])
+    assert len(result) == 1
+    assert result[0].start_center_index == 2
+    assert result[0].end_center_index == 6
 
 
 def test_provisional_endpoint_makes_pen_provisional():
@@ -150,14 +201,14 @@ def test_provisional_endpoint_makes_pen_provisional():
     assert result[0].confirmation_index is None
 
 
-def test_non_positive_price_amplitude_does_not_make_or_bridge_pen():
+def test_non_positive_price_amplitude_skips_initial_pair_and_checks_next_pair():
     result = build_pens([
         fractal(2, FractalKind.BOTTOM, 18, 15),
-        fractal(6, FractalKind.TOP, 14, 12),
+        fractal(6, FractalKind.TOP, 14, 12),  # invalid UP amplitude
         fractal(10, FractalKind.BOTTOM, 10, 5),
     ])
-    # First pair has top.high <= bottom.low; second pair remains eligible.
     assert len(result) == 1
+    assert result[0].direction is PenDirection.DOWN
     assert result[0].start_center_index == 6
     assert result[0].end_center_index == 10
 
@@ -185,3 +236,18 @@ def test_decimal_prices_and_raw_date_mapping_are_preserved():
     assert pen.end_raw_end_index == 13
     assert pen.start_date == date(2024, 1, 5)
     assert pen.end_date == date(2024, 1, 14)
+
+
+def test_all_emitted_pens_form_one_continuous_alternating_chain():
+    result = build_pens([
+        fractal(2, FractalKind.BOTTOM, 12, 8),
+        fractal(6, FractalKind.TOP, 20, 14),
+        fractal(9, FractalKind.BOTTOM, 11, 7),
+        fractal(11, FractalKind.TOP, 23, 16),
+        fractal(15, FractalKind.BOTTOM, 10, 6),
+        fractal(19, FractalKind.TOP, 25, 18),
+    ])
+    for previous, current in zip(result, result[1:]):
+        assert previous.end_fractal_index == current.start_fractal_index
+        assert previous.end_center_index == current.start_center_index
+        assert previous.direction is not current.direction
