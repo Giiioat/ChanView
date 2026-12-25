@@ -30,7 +30,7 @@ def raw_frame(date_values=None, volume=10):
 
 
 @pytest.mark.parametrize("source,scale", [
-    ("em", 100), ("tx", 100), ("sina", 100), ("baostock", 1),
+    ("em", 100), ("tx", 100), ("sina", 1), ("baostock", 1),
 ])
 def test_normalize_source_maps_fields_and_volume_units(source, scale):
     frame = normalize_source_frame(raw_frame(), source, START, END)

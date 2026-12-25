@@ -8,7 +8,6 @@ production MarketDataService fallback path yet.
 from __future__ import annotations
 
 import inspect
-import math
 from datetime import date
 from typing import Callable
 
@@ -17,9 +16,11 @@ import pandas as pd
 COLUMNS = ["trade_date", "open", "high", "low", "close", "volume", "amount"]
 PRICE_FIELDS = ["open", "high", "low", "close"]
 SOURCE_NAMES = ("em", "tx", "sina", "baostock")
-# AKShare's A-share history interfaces report volume in lots (手); BaoStock
-# reports shares (股). Canonical comparison unit is shares.
-VOLUME_SCALE = {"em": 100.0, "tx": 100.0, "sina": 100.0, "baostock": 1.0}
+# Canonical comparison unit is shares (股).
+# Eastmoney's daily history volume is in lots (手); Sina and BaoStock
+# history volumes are already in shares. Tencent is kept provisional until
+# its live adapter can be reached and its unit independently verified.
+VOLUME_SCALE = {"em": 100.0, "tx": 100.0, "sina": 1.0, "baostock": 1.0}
 ALIASES = {
     "trade_date": ("trade_date", "date", "日期", "交易日期"),
     "open": ("open", "开盘"),
@@ -235,6 +236,7 @@ def run_comparison(
             "end": end.isoformat(),
             "adjust": adjust or "none",
             "volume_unit": "shares",
+            "volume_scales_to_shares": VOLUME_SCALE,
             "amount_unit": "CNY",
             "sources_order": list(sources),
         },
