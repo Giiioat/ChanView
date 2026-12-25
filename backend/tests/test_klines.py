@@ -99,8 +99,8 @@ def test_all_inclusive_multiple_bars_do_not_guess_direction():
 @pytest.mark.parametrize(
     "second",
     [
-        (10, 4),  # equal high
-        (11, 5),  # equal low
+        (10, 6),  # equal high, nested low
+        (9, 5),  # equal low, nested high
         (10, 5),  # identical interval
     ],
 )
