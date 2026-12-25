@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import tempfile
+from html.parser import HTMLParser
+from pathlib import Path
+
+import pytest
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PAGE = REPO_ROOT / "frontend" / "pen_review.html"
+
+
+class PageParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids = []
+        self.scripts = 0
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if "id" in attrs:
+            self.ids.append(attrs["id"])
+        if tag == "script":
+            self.scripts += 1
+
+
+def test_pen_review_page_has_unique_ids_and_required_controls():
+    source = PAGE.read_text(encoding="utf-8")
+    parser = PageParser()
+    parser.feed(source)
+
+    assert len(parser.ids) == len(set(parser.ids)), "HTML element IDs must be unique"
+    required = {
+        "chart", "showPens", "showFractals", "fractalMode", "showVolume",
+        "rangeStart", "rangeEnd", "applyRange", "resetRange", "windowSize",
+        "traceEvents", "detailTitle", "detailBody", "penList",
+    }
+    assert required.issubset(set(parser.ids))
+    assert parser.scripts == 1
+
+
+def test_pen_review_data_url_resolves_to_saved_replay_output():
+    source = PAGE.read_text(encoding="utf-8")
+    match = re.search(r'const DATA_URL="([^"]+)"', source)
+    assert match, "review page must declare its data URL"
+    data_path = (PAGE.parent / match.group(1)).resolve()
+    assert data_path.is_relative_to(REPO_ROOT)
+    assert data_path.name == "chan_600000_2024-01-01_2026-12-25_replayed.json"
+    assert data_path.parent == (REPO_ROOT / "backend" / "results").resolve()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is not installed")
+def test_pen_review_inline_javascript_passes_node_syntax_check():
+    source = PAGE.read_text(encoding="utf-8")
+    scripts = re.findall(r"<script>(.*?)</script>", source, flags=re.DOTALL)
+    assert len(scripts) == 1
+
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".js", encoding="utf-8", delete=False
+    ) as handle:
+        handle.write(scripts[0])
+        script_path = Path(handle.name)
+
+    try:
+        result = subprocess.run(
+            ["node", "--check", str(script_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+    finally:
+        script_path.unlink(missing_ok=True)
+
+
+def test_fractal_markers_take_click_priority_over_pen_lines():
+    source = PAGE.read_text(encoding="utf-8")
+    handler = re.search(
+        r'canvas\.addEventListener\("click",e=>\{(.*?)\}\);',
+        source,
+        flags=re.DOTALL,
+    )
+    assert handler, "chart click handler must exist"
+    body = handler.group(1)
+    assert body.index("hitFractals.forEach") < body.index("hitSegments.forEach")
+    assert "showFractal(fractalBest)" in body
