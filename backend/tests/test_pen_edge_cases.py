@@ -65,8 +65,10 @@ def test_gap_boundary_in_both_directions(
     [
         ((FractalKind.BOTTOM, 12, 8), (FractalKind.TOP, 8, 7)),
         ((FractalKind.BOTTOM, 12, 8), (FractalKind.TOP, 8, 8)),
-        ((FractalKind.TOP, 20, 14), (FractalKind.BOTTOM, 21, 15)),
-        ((FractalKind.TOP, 20, 14), (FractalKind.BOTTOM, 14, 13)),
+        # DOWN pen uses the top high and bottom low. Equal or higher lows
+        # therefore produce zero or wrong-direction amplitude.
+        ((FractalKind.TOP, 20, 14), (FractalKind.BOTTOM, 21, 20)),
+        ((FractalKind.TOP, 20, 14), (FractalKind.BOTTOM, 22, 21)),
     ],
 )
 def test_zero_or_wrong_direction_amplitude_is_rejected(first, second):
