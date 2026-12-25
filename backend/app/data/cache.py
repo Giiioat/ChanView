@@ -1,15 +1,12 @@
-"""Small SQLite cache for normalized market data records."""
+"""SQLite cache for normalized market data, isolated by provider."""
 import json
 import os
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
 from pathlib import Path
-
 from app.data.models import Kline
 
 DEFAULT_DB = Path.home() / ".chanview" / "chanview.sqlite3"
-
 
 class SQLiteMarketCache:
     def __init__(self, db_path: str | Path | None = None, ttl_seconds: int = 21600):
@@ -25,29 +22,59 @@ class SQLiteMarketCache:
 
     def _initialize(self):
         with self._connect() as conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS market_klines (
-                    symbol TEXT NOT NULL,
-                    timeframe TEXT NOT NULL,
-                    adjust TEXT NOT NULL,
-                    trade_date TEXT NOT NULL,
-                    payload TEXT NOT NULL,
-                    fetched_at TEXT NOT NULL,
-                    PRIMARY KEY (symbol, timeframe, adjust, trade_date)
-                )
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_market_klines_lookup
-                ON market_klines(symbol, timeframe, adjust, trade_date)
-            """)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(market_klines)")}
+            if not columns:
+                self._create_table(conn)
+            elif "provider" not in columns:
+                # Remove the old named index before renaming its table.
+                conn.execute("DROP INDEX IF EXISTS idx_market_klines_lookup")
+                conn.execute("ALTER TABLE market_klines RENAME TO market_klines_legacy")
+                self._create_table(conn)
+                legacy_rows = conn.execute(
+                    "SELECT symbol, timeframe, adjust, trade_date, payload, fetched_at FROM market_klines_legacy"
+                ).fetchall()
+                for row in legacy_rows:
+                    try:
+                        source = json.loads(row["payload"]).get("source") or "akshare"
+                    except (TypeError, ValueError):
+                        source = "akshare"
+                    conn.execute(
+                        """INSERT OR REPLACE INTO market_klines
+                        (symbol, timeframe, adjust, provider, trade_date, payload, fetched_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        (row["symbol"], row["timeframe"], row["adjust"], source,
+                         row["trade_date"], row["payload"], row["fetched_at"]),
+                    )
+                conn.execute("DROP TABLE market_klines_legacy")
+            self._create_index(conn)
 
-    def get(self, symbol: str, timeframe: str, adjust: str, start: date, end: date) -> list[Kline] | None:
+    @staticmethod
+    def _create_table(conn):
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS market_klines (
+                symbol TEXT NOT NULL, timeframe TEXT NOT NULL, adjust TEXT NOT NULL,
+                provider TEXT NOT NULL, trade_date TEXT NOT NULL,
+                payload TEXT NOT NULL, fetched_at TEXT NOT NULL,
+                PRIMARY KEY (symbol, timeframe, adjust, provider, trade_date)
+            )
+        """)
+
+    @staticmethod
+    def _create_index(conn):
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_market_klines_lookup
+            ON market_klines(symbol, timeframe, adjust, provider, trade_date)
+        """)
+
+    def get(self, symbol: str, timeframe: str, adjust: str, start: date, end: date, provider: str | None = None) -> list[Kline] | None:
+        if provider is None:
+            return None
         with self._connect() as conn:
             rows = conn.execute("""
                 SELECT payload, fetched_at FROM market_klines
-                WHERE symbol=? AND timeframe=? AND adjust=? AND trade_date BETWEEN ? AND ?
-                ORDER BY trade_date
-            """, (symbol, timeframe, adjust, start.isoformat(), end.isoformat())).fetchall()
+                WHERE symbol=? AND timeframe=? AND adjust=? AND provider=?
+                  AND trade_date BETWEEN ? AND ? ORDER BY trade_date
+            """, (symbol, timeframe, adjust, provider, start.isoformat(), end.isoformat())).fetchall()
         if not rows:
             return None
         newest_fetch = max(datetime.fromisoformat(row["fetched_at"]) for row in rows)
@@ -65,14 +92,13 @@ class SQLiteMarketCache:
         payloads = []
         for item in records:
             payload = item.model_dump(mode="json")
-            payloads.append((
-                item.symbol, item.timeframe, item.adjust, item.trade_date.isoformat(),
-                json.dumps(payload, ensure_ascii=False), fetched_at,
-            ))
+            payloads.append((item.symbol, item.timeframe, item.adjust, item.source,
+                item.trade_date.isoformat(), json.dumps(payload, ensure_ascii=False), fetched_at))
         with self._connect() as conn:
             conn.executemany("""
-                INSERT INTO market_klines(symbol, timeframe, adjust, trade_date, payload, fetched_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(symbol, timeframe, adjust, trade_date) DO UPDATE SET
+                INSERT INTO market_klines
+                (symbol, timeframe, adjust, provider, trade_date, payload, fetched_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(symbol, timeframe, adjust, provider, trade_date) DO UPDATE SET
                     payload=excluded.payload, fetched_at=excluded.fetched_at
             """, payloads)
