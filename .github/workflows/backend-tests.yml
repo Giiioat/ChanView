@@ -24,3 +24,6 @@ jobs:
       - name: Run tests
         working-directory: backend
         run: pytest -v
+      - name: Replay saved real-market dataset
+        working-directory: backend
+        run: python -m scripts.replay_chan_analysis --output /tmp/chan_600000_replayed.json
