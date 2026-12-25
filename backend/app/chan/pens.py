@@ -1,12 +1,7 @@
 from collections.abc import Sequence
 
 from .models import (
-    Fractal,
-    FractalKind,
-    FractalStatus,
-    Pen,
-    PenDirection,
-    PenStatus,
+    Fractal, FractalKind, FractalStatus, Pen, PenDirection, PenStatus,
 )
 
 
@@ -24,10 +19,7 @@ def _validate_fractals(fractals: Sequence[Fractal]) -> None:
             raise PenConstructionError(
                 "fractals must be strictly ordered by center_index without duplicates"
             )
-        if (
-            fractal.left_index != fractal.center_index - 1
-            or fractal.right_index != fractal.center_index + 1
-        ):
+        if fractal.left_index != fractal.center_index - 1 or fractal.right_index != fractal.center_index + 1:
             raise PenConstructionError(
                 "each fractal must reference three consecutive normalized bars"
             )
@@ -44,54 +36,24 @@ def _more_extreme(candidate: Fractal, previous: Fractal) -> bool:
     return candidate.low < previous.low
 
 
-def _compress_same_kind(
-    fractals: Sequence[Fractal],
-) -> list[tuple[int, Fractal]]:
-    """Compress consecutive same-kind runs, retaining the more extreme fractal."""
-    selected: list[tuple[int, Fractal]] = []
-    for original_index, candidate in enumerate(fractals):
-        if not selected or selected[-1][1].kind is not candidate.kind:
-            selected.append((original_index, candidate))
-            continue
-
-        if _more_extreme(candidate, selected[-1][1]):
-            selected[-1] = (original_index, candidate)
-        # Equal extrema deliberately retain the earlier candidate.
-    return selected
-
-
-def _make_pen(
-    start: tuple[int, Fractal],
-    end: tuple[int, Fractal],
-) -> Pen:
+def _make_pen(start: tuple[int, Fractal], end: tuple[int, Fractal]) -> Pen:
     start_index, start_fractal = start
     end_index, end_fractal = end
-
     if start_fractal.kind is end_fractal.kind:
         raise PenConstructionError("pen endpoints must have opposite fractal kinds")
-
     if end_fractal.center_index - start_fractal.center_index < MIN_CENTER_GAP:
         raise PenConstructionError("pen endpoints do not satisfy minimum center gap")
-
     if start_fractal.kind is FractalKind.BOTTOM:
         direction = PenDirection.UP
-        start_price = start_fractal.low
-        end_price = end_fractal.high
+        start_price, end_price = start_fractal.low, end_fractal.high
         if end_price <= start_price:
             raise PenConstructionError("UP pen must have positive price amplitude")
     else:
         direction = PenDirection.DOWN
-        start_price = start_fractal.high
-        end_price = end_fractal.low
+        start_price, end_price = start_fractal.high, end_fractal.low
         if end_price >= start_price:
             raise PenConstructionError("DOWN pen must have positive price amplitude")
-
-    confirmed = (
-        start_fractal.status is FractalStatus.CONFIRMED
-        and end_fractal.status is FractalStatus.CONFIRMED
-    )
-    status = PenStatus.CONFIRMED if confirmed else PenStatus.PROVISIONAL
-
+    confirmed = start_fractal.status is FractalStatus.CONFIRMED and end_fractal.status is FractalStatus.CONFIRMED
     return Pen(
         direction=direction,
         start_fractal_index=start_index,
@@ -108,92 +70,137 @@ def _make_pen(
         end_raw_end_index=end_fractal.center_end_raw_index,
         start_date=start_fractal.center_start_date,
         end_date=end_fractal.center_end_date,
-        status=status,
-        confirmation_index=(
-            end_fractal.confirmation_index if confirmed else None
-        ),
+        status=PenStatus.CONFIRMED if confirmed else PenStatus.PROVISIONAL,
+        confirmation_index=end_fractal.confirmation_index if confirmed else None,
     )
 
 
-def _is_valid_pair(
-    start: tuple[int, Fractal],
-    end: tuple[int, Fractal],
-) -> bool:
+def _pair_error(start: tuple[int, Fractal], end: tuple[int, Fractal]) -> str | None:
     if end[1].center_index - start[1].center_index < MIN_CENTER_GAP:
-        return False
-
+        return "center_gap_below_minimum"
     try:
         _make_pen(start, end)
-    except PenConstructionError:
-        return False
-    return True
+    except PenConstructionError as exc:
+        return str(exc)
+    return None
 
 
-def build_pens(fractals: Sequence[Fractal]) -> tuple[Pen, ...]:
-    """Build a continuous PEN-V1 stroke chain from an ordered fractal sequence.
+def analyze_pens(fractals: Sequence[Fractal]) -> tuple[tuple[Pen, ...], list[dict]]:
+    """Build PEN-V1 and return an event-by-event explanation for every input fractal.
 
-    The first pen is the first valid adjacent pair after same-kind compression.
-    Once a chain exists, a short/invalid opposite fractal is held as pending.
-    The next same-kind fractal may replace the active endpoint; if it does, the
-    preceding pen is rebuilt so adjacent pens continue to share that endpoint.
-    Every call recomputes the complete chain from the supplied fractals.
+    Trace entries are events, not mutually exclusive final labels: one fractal can
+    first become pending and later be resolved or superseded by the state machine.
     """
     source = tuple(fractals)
     _validate_fractals(source)
+    trace: list[dict] = []
+
+    def emit(index: int, action: str, reason: str, **details) -> None:
+        f = source[index]
+        trace.append({
+            "fractal_index": index,
+            "center_index": f.center_index,
+            "kind": f.kind.value,
+            "date": f.center_start_date.isoformat(),
+            "price": str(f.high if f.kind is FractalKind.TOP else f.low),
+            "action": action,
+            "reason": reason,
+            **details,
+        })
+
     if len(source) < 2:
-        return ()
+        for i in range(len(source)):
+            emit(i, "not_used", "fewer_than_two_fractals")
+        return (), trace
 
-    candidates = _compress_same_kind(source)
+    # Compress consecutive same-kind runs while retaining provenance.
+    candidates: list[tuple[int, Fractal]] = []
+    for i, candidate in enumerate(source):
+        if not candidates or candidates[-1][1].kind is not candidate.kind:
+            candidates.append((i, candidate))
+            emit(i, "kept", "new_alternating_candidate")
+            continue
+        previous_i, previous = candidates[-1]
+        if _more_extreme(candidate, previous):
+            candidates[-1] = (i, candidate)
+            emit(previous_i, "removed_by_compression", "less_extreme_same_kind", kept_fractal_index=i)
+            emit(i, "kept", "more_extreme_same_kind", replaced_fractal_index=previous_i)
+        else:
+            emit(i, "removed_by_compression", "not_more_extreme_or_equal", kept_fractal_index=previous_i)
+
     if len(candidates) < 2:
-        return ()
+        return (), trace
 
-    # Before the first pen exists there is no prior endpoint to preserve.
-    # Find the first valid adjacent pair; do not bridge across an endpoint.
     first_pair_index = None
-    for index in range(len(candidates) - 1):
-        if _is_valid_pair(candidates[index], candidates[index + 1]):
-            first_pair_index = index
+    for pos in range(len(candidates) - 1):
+        left, right = candidates[pos], candidates[pos + 1]
+        error = _pair_error(left, right)
+        if error is None:
+            first_pair_index = pos
+            emit(left[0], "initial_pen_start", "first_valid_adjacent_pair", paired_fractal_index=right[0])
+            emit(right[0], "initial_pen_end", "first_valid_adjacent_pair", paired_fractal_index=left[0])
             break
+        emit(left[0], "initial_pair_rejected", error, paired_fractal_index=right[0],
+             center_gap=right[1].center_index-left[1].center_index)
 
     if first_pair_index is None:
-        return ()
+        for i, _ in candidates:
+            emit(i, "not_used", "no_valid_initial_adjacent_pair")
+        return (), trace
 
-    first_start = candidates[first_pair_index]
-    first_end = candidates[first_pair_index + 1]
-    pens: list[Pen] = [_make_pen(first_start, first_end)]
-    anchor = first_end
-    pending_opposite: tuple[int, Fractal] | None = None
+    pens: list[Pen] = [_make_pen(candidates[first_pair_index], candidates[first_pair_index + 1])]
+    anchor = candidates[first_pair_index + 1]
+    pending: tuple[int, Fractal] | None = None
 
-    for candidate in candidates[first_pair_index + 2 :]:
+    for candidate in candidates[first_pair_index + 2:]:
+        gap = candidate[1].center_index - anchor[1].center_index
         if candidate[1].kind is anchor[1].kind:
-            # This same-kind candidate resolves the pending short/invalid
-            # reversal. It can extend the active endpoint only if more extreme.
-            if pending_opposite is None:
-                raise PenConstructionError(
-                    "unexpected same-kind candidate without a pending reversal"
-                )
-
+            if pending is None:
+                emit(candidate[0], "not_used", "same_kind_without_pending_reversal",
+                     anchor_fractal_index=anchor[0], center_gap=gap)
+                continue
             if _more_extreme(candidate[1], anchor[1]):
+                old_anchor = anchor
                 anchor = candidate
                 previous_pen = pens[-1]
-                previous_start = (
-                    previous_pen.start_fractal_index,
-                    source[previous_pen.start_fractal_index],
-                )
+                previous_start = (previous_pen.start_fractal_index, source[previous_pen.start_fractal_index])
                 pens[-1] = _make_pen(previous_start, anchor)
-
-            pending_opposite = None
+                emit(candidate[0], "replaced_anchor", "more_extreme_same_kind_after_pending",
+                     replaced_fractal_index=old_anchor[0], pending_fractal_index=pending[0],
+                     center_gap=gap)
+                emit(old_anchor[0], "anchor_replaced", "superseded_by_more_extreme_candidate",
+                     replacement_fractal_index=candidate[0])
+            else:
+                emit(candidate[0], "kept_anchor", "not_more_extreme_than_active_anchor",
+                     anchor_fractal_index=anchor[0], pending_fractal_index=pending[0],
+                     center_gap=gap)
+            emit(pending[0], "pending_cleared", "resolved_by_next_same_kind_candidate",
+                 resolver_fractal_index=candidate[0])
+            pending = None
             continue
 
-        # Candidate is opposite to the active endpoint.
-        if _is_valid_pair(anchor, candidate):
+        error = _pair_error(anchor, candidate)
+        if error is None:
             pens.append(_make_pen(anchor, candidate))
+            emit(candidate[0], "accepted_endpoint", "valid_reversal_from_active_anchor",
+                 start_fractal_index=anchor[0], center_gap=gap)
             anchor = candidate
-            pending_opposite = None
+            pending = None
         else:
-            # Keep it pending until the next same-kind candidate resolves
-            # whether the active endpoint should be replaced.
-            pending_opposite = candidate
+            if pending is not None:
+                emit(pending[0], "pending_replaced", "newer_opposite_candidate",
+                     replacement_fractal_index=candidate[0])
+            pending = candidate
+            emit(candidate[0], "pending", error, anchor_fractal_index=anchor[0], center_gap=gap)
 
-    # A pending tail candidate is intentionally not emitted as a pen.
-    return tuple(pens)
+    if pending is not None:
+        emit(pending[0], "pending_unresolved", "end_of_input_before_same_kind_resolution",
+             anchor_fractal_index=anchor[0],
+             center_gap=pending[1].center_index-anchor[1].center_index)
+
+    return tuple(pens), trace
+
+
+def build_pens(fractals: Sequence[Fractal]) -> tuple[Pen, ...]:
+    """Compatibility wrapper: return only the PEN-V1 pen chain."""
+    return analyze_pens(fractals)[0]

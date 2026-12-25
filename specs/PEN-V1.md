@@ -205,3 +205,16 @@ confirmed 只表示当前两个端点分型满足本规范的确认条件，不�
 ---
 
 本版本仍为 Draft。本文是 ChanView 已确认的工程口径，不宣称消除缠论笔定义的全部流派差异。
+
+## 13. PEN-V1 处理轨迹（可解释性扩展）
+
+分析结果额外输出 `pen_trace` 事件数组。该数组不改变笔构建结果，只记录每个输入分型在算法执行过程中的事件。一个分型允许出现多个事件，例如先进入 pending，随后被下一同类候选解决。
+
+当前事件包括：
+- 同类压缩：`kept`、`removed_by_compression`
+- 初始配对：`initial_pair_rejected`、`initial_pen_start`、`initial_pen_end`
+- 状态机：`pending`、`pending_replaced`、`pending_cleared`、`pending_unresolved`
+- 端点处理：`accepted_endpoint`、`replaced_anchor`、`anchor_replaced`、`kept_anchor`
+- 未参与：`not_used`
+
+每个事件包含输入分型索引、中心标准化 K 线索引、类型、日期、极值价格、动作、原因，以及适用时的关联分型索引和中心间距。事件描述的是当前 PEN-V1 实际执行路径，不是对缠论流派争议的裁决。
