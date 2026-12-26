@@ -5,21 +5,21 @@ from app.chan.models import Fractal, FractalKind, FractalStatus
 from app.chan.pens import analyze_pens, build_pens
 
 
-def make(center, kind, high, low):
+def make(center, kind, high, low, status=FractalStatus.CONFIRMED):
     return Fractal(
         kind=kind, center_index=center, left_index=center-1, right_index=center+1,
         center_start_raw_index=center*2, center_end_raw_index=center*2+1,
         center_start_date=date(2024,1,1)+timedelta(days=center*2),
         center_end_date=date(2024,1,1)+timedelta(days=center*2+1),
         high=Decimal(str(high)), low=Decimal(str(low)),
-        status=FractalStatus.CONFIRMED, confirmation_index=center+2,
+        status=status, confirmation_index=(center+2 if status is FractalStatus.CONFIRMED else None),
     )
 
 
 def test_trace_records_pending_then_anchor_replacement_and_resolution():
     fractals = [
         make(2, FractalKind.BOTTOM, 12, 8),
-        make(6, FractalKind.TOP, 20, 14),
+        make(6, FractalKind.TOP, 20, 14, FractalStatus.PROVISIONAL),
         make(9, FractalKind.BOTTOM, 11, 7),
         make(11, FractalKind.TOP, 23, 16),
         make(15, FractalKind.BOTTOM, 10, 6),

@@ -115,7 +115,7 @@ def test_pending_is_cleared_when_same_kind_candidate_arrives_without_replacement
 def test_pending_reversal_is_resolved_by_more_extreme_same_kind_candidate():
     pens, trace = analyze_pens([
         fractal(2, FractalKind.BOTTOM, 12, 8),
-        fractal(6, FractalKind.TOP, 20, 14),
+        fractal(6, FractalKind.TOP, 20, 14, status=FractalStatus.PROVISIONAL),
         fractal(9, FractalKind.BOTTOM, 11, 7),
         fractal(11, FractalKind.TOP, 23, 16),
         fractal(15, FractalKind.BOTTOM, 10, 6),
@@ -184,7 +184,7 @@ def test_duplicate_centers_are_rejected():
 def test_invalid_price_amplitude_enters_pending_and_more_extreme_anchor_replaces_endpoint():
     pens, trace = analyze_pens([
         fractal(2, FractalKind.TOP, 20, 14),
-        fractal(6, FractalKind.BOTTOM, 12, 8),
+        fractal(6, FractalKind.BOTTOM, 12, 8, status=FractalStatus.PROVISIONAL),
         fractal(10, FractalKind.TOP, 7, 5),  # UP amplitude is invalid: 7 <= 8
         fractal(14, FractalKind.BOTTOM, 11, 7),  # lower low replaces old bottom
     ])
@@ -226,7 +226,7 @@ def test_invalid_price_pending_is_cleared_when_anchor_kind_candidate_is_not_more
 def test_trace_relationship_indices_and_state_transitions_are_consistent():
     source = [
         fractal(2, FractalKind.TOP, 20, 14),
-        fractal(6, FractalKind.BOTTOM, 12, 8),
+        fractal(6, FractalKind.BOTTOM, 12, 8, status=FractalStatus.PROVISIONAL),
         fractal(10, FractalKind.TOP, 7, 5),
         fractal(14, FractalKind.BOTTOM, 11, 7),
         fractal(18, FractalKind.TOP, 17, 12),

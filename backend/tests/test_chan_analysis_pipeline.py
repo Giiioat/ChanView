@@ -43,7 +43,7 @@ def test_raw_klines_run_through_full_chan_pipeline_and_serialize_to_json():
     assert result["algorithm_specs"] == {
         "klines": "KLINE-V1",
         "fractals": "FRACTAL-V1",
-        "pens": "PEN-V1",
+        "pens": "PEN-V2",
     }
     assert metadata["raw_kline_count"] == 9
     assert metadata["normalized_kline_count"] == 9

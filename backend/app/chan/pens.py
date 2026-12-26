@@ -209,5 +209,5 @@ def analyze_pens(fractals: Sequence[Fractal]) -> tuple[tuple[Pen, ...], list[dic
 
 
 def build_pens(fractals: Sequence[Fractal]) -> tuple[Pen, ...]:
-    """Compatibility wrapper: return only the PEN-V1 pen chain."""
+    """Compatibility wrapper: return only the PEN-V2 pen chain."""
     return analyze_pens(fractals)[0]
