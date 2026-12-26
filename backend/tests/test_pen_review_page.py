@@ -88,3 +88,12 @@ def test_fractal_markers_take_click_priority_over_pen_lines():
     assert handler_start < fractal_hit < segment_hit
     assert fractal_select < segment_hit
     assert pen_select > segment_hit
+
+
+
+def test_chart_drag_suppresses_followup_click_selection():
+    source = PAGE.read_text(encoding="utf-8")
+    assert "dragMoved=false,suppressClick=false" in source
+    assert "if(dragging&&dragMoved)suppressClick=true" in source
+    assert "if(Math.abs(dx)>3)dragMoved=true" in source
+    assert 'if(suppressClick){suppressClick=false;return}if(dragging)return' in source
