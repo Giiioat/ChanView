@@ -119,6 +119,38 @@ def test_non_extreme_and_equal_same_kind_fractals_keep_earlier_endpoint():
     assert pen.end_center_index == 6
 
 
+def test_price_direction_is_required_to_form_reverse_pen():
+    # The initial bottom-to-top pair has no positive UP amplitude.
+    assert build_pens([
+        f(2, FractalKind.BOTTOM, 30, 25),
+        f(6, FractalKind.TOP, 20, 18),
+    ]) == ()
+
+    # A bottom above the current top's high cannot reverse the UP pen.
+    up = build_pens([
+        f(2, FractalKind.BOTTOM, 12, 8),
+        f(6, FractalKind.TOP, 20, 14),
+        f(10, FractalKind.BOTTOM, 22, 21),
+        f(14, FractalKind.TOP, 24, 17),
+    ])
+    assert len(up) == 1
+    assert up[0].direction is PenDirection.UP
+    assert up[0].end_center_index == 14
+    assert up[0].status is PenStatus.PROVISIONAL
+
+    # A top below the current bottom's low cannot reverse the DOWN pen.
+    down = build_pens([
+        f(2, FractalKind.TOP, 20, 14),
+        f(6, FractalKind.BOTTOM, 12, 8),
+        f(10, FractalKind.TOP, 7, 6),
+        f(14, FractalKind.BOTTOM, 5, 2),
+    ])
+    assert len(down) == 1
+    assert down[0].direction is PenDirection.DOWN
+    assert down[0].end_center_index == 14
+    assert down[0].status is PenStatus.PROVISIONAL
+
+
 def test_provisional_reverse_fractal_does_not_confirm_previous_pen():
     pens = build_pens([
         f(2, FractalKind.BOTTOM, 12, 8),
