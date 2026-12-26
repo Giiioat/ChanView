@@ -8,7 +8,7 @@ on:
       - ".github/workflows/pen-002466-validation.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   validate-002466:
@@ -31,6 +31,19 @@ jobs:
           pip install -r requirements.txt
       - name: Fetch, cross-check and replay 002466
         run: python -m scripts.fetch_002466_validation --output-dir results/002466_validation
+      - name: Commit reproducible 002466 validation data
+        run: |
+          git -C "$GITHUB_WORKSPACE" config user.name "github-actions[bot]"
+          git -C "$GITHUB_WORKSPACE" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$GITHUB_WORKSPACE" add backend/results/002466_validation/
+          if ! git -C "$GITHUB_WORKSPACE" diff --cached --quiet; then
+            git -C "$GITHUB_WORKSPACE" commit -m "data: save 002466 PEN-V2 validation snapshot"
+            git -C "$GITHUB_WORKSPACE" fetch origin develop
+            git -C "$GITHUB_WORKSPACE" rebase origin/develop
+            git -C "$GITHUB_WORKSPACE" push origin HEAD:develop
+          else
+            echo "002466 validation data is already up to date"
+          fi
       - name: Upload 002466 validation artifacts
         uses: actions/upload-artifact@v4
         with:
