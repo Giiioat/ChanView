@@ -1,4 +1,4 @@
-"""Explain how the PEN-V1 chain changes as raw K-lines arrive.
+"""Audit how the PEN-V2 chain changes as raw K-lines arrive.
 
 Offline only: reads a saved dataset and recalculates every requested prefix.
 """
@@ -28,15 +28,23 @@ def _identity(pen: dict[str, Any]) -> tuple[str, str]:
 
 def _endpoint(pen: dict[str, Any]) -> dict[str, Any]:
     return {
+        "direction": pen.get("direction"),
         "start_date": pen["start_date"],
         "start_price": str(pen["start_price"]),
+        "start_kind": pen.get("start_kind"),
+        "start_fractal_index": pen["start_fractal_index"],
+        "start_center_index": pen["start_center_index"],
+        "start_raw_start_index": pen.get("start_raw_start_index"),
+        "start_raw_end_index": pen.get("start_raw_end_index"),
         "end_date": pen["end_date"],
         "end_price": str(pen["end_price"]),
-        "status": pen["status"],
-        "start_fractal_index": pen["start_fractal_index"],
+        "end_kind": pen.get("end_kind"),
         "end_fractal_index": pen["end_fractal_index"],
-        "start_center_index": pen["start_center_index"],
         "end_center_index": pen["end_center_index"],
+        "end_raw_start_index": pen.get("end_raw_start_index"),
+        "end_raw_end_index": pen.get("end_raw_end_index"),
+        "status": pen["status"],
+        "confirmation_index": pen.get("confirmation_index"),
     }
 
 
@@ -65,21 +73,24 @@ def diff_pen_chains(
             continue
 
         fields = []
-        if (
-            old["start_price"] != pen["start_price"]
-            or old["start_fractal_index"] != pen["start_fractal_index"]
-            or old["start_center_index"] != pen["start_center_index"]
-        ):
+        start_fields = (
+            "start_price", "start_kind", "start_fractal_index",
+            "start_center_index", "start_raw_start_index", "start_raw_end_index",
+        )
+        end_fields = (
+            "end_date", "end_price", "end_kind", "end_fractal_index",
+            "end_center_index", "end_raw_start_index", "end_raw_end_index",
+        )
+        if any(old.get(field) != pen.get(field) for field in start_fields):
             fields.append("start_endpoint")
-        if (
-            old["end_date"] != pen["end_date"]
-            or old["end_price"] != pen["end_price"]
-            or old["end_fractal_index"] != pen["end_fractal_index"]
-            or old["end_center_index"] != pen["end_center_index"]
-        ):
+        if any(old.get(field) != pen.get(field) for field in end_fields):
             fields.append("end_endpoint")
-        if old["status"] != pen["status"]:
+        if old.get("direction") != pen.get("direction"):
+            fields.append("direction")
+        if old.get("status") != pen.get("status"):
             fields.append("status")
+        if old.get("confirmation_index") != pen.get("confirmation_index"):
+            fields.append("confirmation_index")
 
         if fields:
             changes.append({
@@ -109,6 +120,7 @@ def summarize_changes(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
     status_transitions: Counter[str] = Counter()
     revisions_per_pen: Counter[tuple[str, str]] = Counter()
     violations: list[dict[str, Any]] = []
+    confirmed_freeze_violations: list[dict[str, Any]] = []
     endpoint_revision_count = 0
     status_only_count = 0
 
@@ -118,9 +130,30 @@ def summarize_changes(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
             event_counts[change_type] += 1
             fields = change.get("changed_fields", [])
             changed_fields.update(fields)
+            if change_type == "removed":
+                before = change["before"]
+                if before.get("status") == "confirmed":
+                    confirmed_freeze_violations.append({
+                        "raw_count": snapshot["raw_count"],
+                        "as_of_date": snapshot["as_of_date"],
+                        "type": "confirmed_pen_removed",
+                        "identity": change["identity"],
+                        "before": before,
+                    })
+                continue
             if change_type != "modified":
                 continue
             before, after = change["before"], change["after"]
+            if before.get("status") == "confirmed" and fields:
+                confirmed_freeze_violations.append({
+                    "raw_count": snapshot["raw_count"],
+                    "as_of_date": snapshot["as_of_date"],
+                    "type": "confirmed_pen_modified",
+                    "identity": change["identity"],
+                    "changed_fields": fields,
+                    "before": before,
+                    "after": after,
+                })
             if before["status"] != after["status"]:
                 transition = str(before["status"]) + "->" + str(after["status"])
                 status_transitions[transition] += 1
@@ -158,6 +191,8 @@ def summarize_changes(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
         "max_endpoint_revisions_for_one_pen": max(revisions_per_pen.values(), default=0),
         "most_revised_pens": [{"direction": key[0], "start_date": key[1], "revision_count": count} for key, count in most_revised],
         "endpoint_revision_invariant_violations": violations,
+        "confirmed_pen_freeze_violation_count": len(confirmed_freeze_violations),
+        "confirmed_pen_freeze_violations": confirmed_freeze_violations,
     }
 
 
@@ -193,6 +228,7 @@ def build_prefix_report(raw_klines: list[Kline], start_prefix: int = 2) -> dict:
         "symbol": final_result["metadata"]["symbol"],
         "adjust": final_result["metadata"]["adjust"],
         "raw_kline_count": len(raw_klines),
+        "algorithm": "PEN-V2",
         "recalculation": "full_prefix_recalculation",
         "matching_rule": "direction + start_date; start-anchor changes are removal + addition",
         "total_change_events": dict(totals),
@@ -205,7 +241,7 @@ def build_prefix_report(raw_klines: list[Kline], start_prefix: int = 2) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Report PEN-V1 chain changes over every raw K-line prefix."
+        description="Audit PEN-V2 confirmed-pen stability over every raw K-line prefix."
     )
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
     parser.add_argument("--output", type=Path)
@@ -232,6 +268,7 @@ def main() -> None:
         "adjust": report["adjust"],
         "raw_kline_count": report["raw_kline_count"],
         "final_pen_count": report["final_pen_count"],
+        "confirmed_pen_freeze_violation_count": report["summary"]["confirmed_pen_freeze_violation_count"],
         "prefixes_with_changes": report["prefixes_with_changes"],
         "total_change_events": report["total_change_events"],
         "most_changed_prefixes": [

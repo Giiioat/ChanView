@@ -81,6 +81,7 @@ def test_prefix_report_is_deterministic_and_describes_full_recalculation():
     assert first["final_pen_count"] == len(analyze_klines(raw)["pens"])
     assert first["summary"]["endpoint_revision_count"] == 0
     assert first["summary"]["endpoint_revision_invariant_violations"] == []
+    assert first["summary"]["confirmed_pen_freeze_violation_count"] == 0
 
 
 def test_prefix_report_rejects_invalid_start_prefix():
@@ -122,3 +123,57 @@ def test_summary_flags_endpoint_revision_that_is_not_more_extreme():
     violation = summary["endpoint_revision_invariant_violations"][0]
     assert violation["moved_later"] is True
     assert violation["moved_more_extreme"] is False
+
+
+
+def test_summary_flags_modified_confirmed_pen_even_when_revision_moves_outward():
+    before = pen(status="confirmed", end_date="2024-01-05", end_price="12", end_center_index=6)
+    after = pen(status="confirmed", end_date="2024-01-08", end_price="13", end_center_index=8)
+    snapshots = [{
+        "raw_count": 13, "as_of_date": "2024-01-08",
+        "changes": [{
+            "type": "modified", "changed_fields": ["end_endpoint"],
+            "identity": {"direction": "up", "start_date": "2024-01-01"},
+            "before": before, "after": after,
+        }],
+    }]
+    summary = summarize_changes(snapshots)
+    assert summary["confirmed_pen_freeze_violation_count"] == 1
+    assert summary["confirmed_pen_freeze_violations"][0]["type"] == "confirmed_pen_modified"
+
+
+def test_summary_flags_removed_confirmed_pen():
+    before = pen(status="confirmed")
+    snapshots = [{
+        "raw_count": 13, "as_of_date": "2024-01-08",
+        "changes": [{
+            "type": "removed",
+            "identity": {"direction": "up", "start_date": "2024-01-01"},
+            "before": before,
+        }],
+    }]
+    summary = summarize_changes(snapshots)
+    assert summary["confirmed_pen_freeze_violation_count"] == 1
+    assert summary["confirmed_pen_freeze_violations"][0]["type"] == "confirmed_pen_removed"
+
+
+def test_summary_allows_provisional_pen_to_change_or_disappear():
+    before = pen(status="provisional")
+    changed = pen(status="provisional", end_date="2024-01-08", end_price="13", end_center_index=8)
+    snapshots = [{
+        "raw_count": 13, "as_of_date": "2024-01-08",
+        "changes": [
+            {
+                "type": "modified", "changed_fields": ["end_endpoint"],
+                "identity": {"direction": "up", "start_date": "2024-01-01"},
+                "before": before, "after": changed,
+            },
+            {
+                "type": "removed",
+                "identity": {"direction": "down", "start_date": "2024-01-05"},
+                "before": pen(direction="down", start_date="2024-01-05", status="provisional"),
+            },
+        ],
+    }]
+    summary = summarize_changes(snapshots)
+    assert summary["confirmed_pen_freeze_violation_count"] == 0
