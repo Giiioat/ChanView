@@ -73,3 +73,58 @@ def test_real_market_dataset_produces_a_continuous_pen_chain():
         f"shared_pairs={max(0, len(pens) - 1)} "
         f"same_direction_pairs=0"
     )
+
+
+def test_real_market_up_pen_endpoint_revisions_follow_pending_resolution():
+    saved = json.loads(REAL_DATASET.read_text(encoding="utf-8"))
+    raw_klines = [Kline.model_validate(item) for item in saved["raw_klines"]]
+    result = analyze_klines(raw_klines)
+    fractals = result["fractals"]
+    trace = result["pen_trace"]
+
+    # This is the most-revised UP pen in the reviewed 600000 sample:
+    # bottom 2024-03-22 -> final top 2024-05-28.
+    start_index = next(
+        i for i, fractal in enumerate(fractals)
+        if fractal["kind"] == "bottom"
+        and fractal["center_start_date"] == "2024-03-22"
+    )
+    final_pen = next(
+        pen for pen in result["pens"]
+        if pen["direction"] == "up"
+        and pen["start_fractal_index"] == start_index
+    )
+    assert final_pen["end_date"] == "2024-05-28"
+    assert final_pen["end_fractal_index"] == 33
+
+    revisions = [
+        event for event in trace
+        if event["action"] == "replaced_anchor"
+        and event["fractal_index"] in {21, 23, 27, 29, 31, 33}
+    ]
+    assert [
+        (
+            event["fractal_index"],
+            event["replaced_fractal_index"],
+            event["pending_fractal_index"],
+            event["date"],
+            event["price"],
+        )
+        for event in revisions
+    ] == [
+        (21, 19, 20, "2024-04-09", "6.5528440800"),
+        (23, 21, 22, "2024-04-18", "6.6690609600"),
+        (27, 23, 26, "2024-05-06", "7.0534706400"),
+        (29, 27, 28, "2024-05-13", "7.1339284800"),
+        (31, 29, 30, "2024-05-22", "7.7060731200"),
+        (33, 31, 32, "2024-05-28", "7.7239526400"),
+    ]
+
+    # A pending reversal followed by a less-extreme top must not move the anchor.
+    kept = next(
+        event for event in trace
+        if event["action"] == "kept_anchor" and event["fractal_index"] == 25
+    )
+    assert kept["anchor_fractal_index"] == 23
+    assert kept["pending_fractal_index"] == 24
+    assert kept["price"] == "6.6422416800"
