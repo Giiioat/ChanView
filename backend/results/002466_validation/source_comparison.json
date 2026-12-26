@@ -1,0 +1,64 @@
+{
+  "sources": {
+    "baostock": {
+      "rows": 723,
+      "first_date": "2024-01-02",
+      "last_date": "2026-12-25"
+    },
+    "sina": {
+      "rows": 723,
+      "first_date": "2024-01-02",
+      "last_date": "2026-12-25"
+    }
+  },
+  "pairwise": [
+    {
+      "left": "baostock",
+      "right": "sina",
+      "left_only_dates": 0,
+      "right_only_dates": 0,
+      "common_dates": 723,
+      "fields": {
+        "open": {
+          "mismatch_count": 0,
+          "max_abs_diff": 0.00544999999999618,
+          "tolerance": 0.011
+        },
+        "high": {
+          "mismatch_count": 0,
+          "max_abs_diff": 0.005588739999993209,
+          "tolerance": 0.011
+        },
+        "low": {
+          "mismatch_count": 0,
+          "max_abs_diff": 0.00544999999999618,
+          "tolerance": 0.011
+        },
+        "close": {
+          "mismatch_count": 0,
+          "max_abs_diff": 0.005506919999994864,
+          "tolerance": 0.011
+        },
+        "volume": {
+          "mismatch_count": 0,
+          "max_abs_diff": 0.0,
+          "tolerance": 181.499773
+        },
+        "amount": {
+          "mismatch_count": 0,
+          "max_abs_diff": 0.5,
+          "tolerance": 10314.77675763
+        }
+      }
+    }
+  ],
+  "strict_checks": {
+    "same_trade_dates": true,
+    "same_row_count": true,
+    "ohlc_tolerance": 0.011,
+    "ohlc_mismatch_count": 0,
+    "volume_max_abs_diff": 0.0,
+    "amount_max_abs_diff": 0.5,
+    "chosen_source": "baostock"
+  }
+}
