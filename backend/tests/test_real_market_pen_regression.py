@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 from pathlib import Path
 
 from app.chan.models import PenDirection
@@ -219,9 +220,9 @@ def test_real_market_other_high_revision_pens_resolve_only_after_pending_reversa
             assert old["center_index"] < pending["center_index"] < new["center_index"]
             if case["direction"] == "up":
                 assert new["kind"] == "top"
-                assert new["high"] > old["high"]
+                assert Decimal(new["high"]) > Decimal(old["high"])
             else:
                 assert new["kind"] == "bottom"
-                assert new["low"] < old["low"]
+                assert Decimal(new["low"]) < Decimal(old["low"])
 
         assert final_pen["end_fractal_index"] == case["revisions"][-1][0]
