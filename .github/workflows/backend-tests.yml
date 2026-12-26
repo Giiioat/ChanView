@@ -31,3 +31,15 @@ jobs:
       - name: Replay saved real-market dataset
         working-directory: backend
         run: python -m scripts.replay_chan_analysis --output /tmp/chan_600000_replayed.json
+      - name: Audit real-market PEN prefix changes
+        working-directory: backend
+        run: |
+          python -m scripts.analyze_pen_prefix_changes \
+            --output /tmp/chan_600000_pen_prefix_changes.json
+      - name: Upload PEN prefix audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: chan-600000-pen-prefix-audit
+          path: /tmp/chan_600000_pen_prefix_changes.json
+          if-no-files-found: error
+          retention-days: 14

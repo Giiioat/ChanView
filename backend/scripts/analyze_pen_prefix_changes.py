@@ -160,14 +160,30 @@ def main() -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    most_changed = sorted(
+        report["change_snapshots"],
+        key=lambda item: (-item["change_count"], item["raw_count"]),
+    )[:10]
     print(json.dumps({
         "input": str(args.input),
         "output": str(output),
         "symbol": report["symbol"],
+        "adjust": report["adjust"],
         "raw_kline_count": report["raw_kline_count"],
         "final_pen_count": report["final_pen_count"],
         "prefixes_with_changes": report["prefixes_with_changes"],
         "total_change_events": report["total_change_events"],
+        "most_changed_prefixes": [
+            {
+                "raw_count": item["raw_count"],
+                "as_of_date": item["as_of_date"],
+                "pen_count": item["pen_count"],
+                "change_count": item["change_count"],
+                "change_types": item["change_types"],
+                "changes": item["changes"][:5],
+            }
+            for item in most_changed
+        ],
     }, ensure_ascii=False, indent=2))
 
 
