@@ -107,3 +107,11 @@ def test_trace_related_fractals_are_rendered_as_safe_navigation_links():
     assert 'showFractal(i)' in source
     assert 'addEventListener("click",e=>{const b=e.target.closest("button[data-fractal-index]")' in source
     assert 'esc(e.reason)' in source
+
+
+
+def test_trace_navigation_brings_offscreen_fractal_into_view():
+    source = PAGE.read_text(encoding="utf-8")
+    assert "rawIndex=Math.round(fractalRaw(f))" in source
+    assert "if(rawIndex<start||rawIndex>end)" in source
+    assert "suppressClick=false;dragging=true" in source
