@@ -115,3 +115,19 @@ def test_trace_navigation_brings_offscreen_fractal_into_view():
     assert "rawIndex=Math.round(fractalRaw(f))" in source
     assert "if(rawIndex<start||rawIndex>end)" in source
     assert "suppressClick=false;dragging=true" in source
+
+
+
+def test_trace_review_exposes_all_state_transition_relationship_links():
+    source = PAGE.read_text(encoding="utf-8")
+    for label, field in (
+        ("当前锚点", "anchor_fractal_index"),
+        ("配对分型", "paired_fractal_index"),
+        ("保留分型", "kept_fractal_index"),
+        ("被替换分型", "replaced_fractal_index"),
+        ("替代分型", "replacement_fractal_index"),
+        ("暂存分型", "pending_fractal_index"),
+        ("解决分型", "resolver_fractal_index"),
+        ("笔起点", "start_fractal_index"),
+    ):
+        assert f'["{label}",e.{field}]' in source

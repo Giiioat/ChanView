@@ -40,6 +40,11 @@ def review_page():
                     "action": "pending",
                     "reason": "<img src=x onerror=alert(1)> mocked trace reason",
                     "anchor_fractal_index": 0,
+                    "pending_fractal_index": 1,
+                    "resolver_fractal_index": 2,
+                    "replaced_fractal_index": 3,
+                    "replacement_fractal_index": last_index,
+                    "start_fractal_index": 4,
                     "center_gap": 5,
                 }]
                 dataset.update(payload)
@@ -139,6 +144,13 @@ def test_trace_link_navigation_scrolls_to_related_fractal_and_escapes_text(revie
     assert page.locator("#detailTitle").inner_text().startswith(f"分型 {fractal_index}")
     trace = page.locator("#traceEvents")
     assert "mocked trace reason" in trace.inner_text()
+    for label, index in (
+        ("当前锚点", 0), ("暂存分型", 1), ("解决分型", 2),
+        ("被替换分型", 3), ("替代分型", fractal_index), ("笔起点", 4),
+    ):
+        assert trace.locator(f'button[data-fractal-index="{index}"]').filter(
+            has_text=label
+        ).count() == 1
     assert "<img" in trace.inner_text()
     assert trace.locator("img").count() == 0
 
