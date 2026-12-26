@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from app.chan.pipeline import analyze_klines
 from app.data.models import Kline
-from scripts.analyze_pen_prefix_changes import build_prefix_report, diff_pen_chains
+from scripts.analyze_pen_prefix_changes import build_prefix_report, diff_pen_chains, summarize_changes
 
 
 def pen(
@@ -79,6 +79,8 @@ def test_prefix_report_is_deterministic_and_describes_full_recalculation():
     assert first["recalculation"] == "full_prefix_recalculation"
     assert first["raw_kline_count"] == 6
     assert first["final_pen_count"] == len(analyze_klines(raw)["pens"])
+    assert first["summary"]["endpoint_revision_count"] == 0
+    assert first["summary"]["endpoint_revision_invariant_violations"] == []
 
 
 def test_prefix_report_rejects_invalid_start_prefix():
@@ -98,3 +100,25 @@ def test_prefix_report_rejects_invalid_start_prefix():
         assert "start_prefix" in str(exc)
     else:
         raise AssertionError("expected invalid start_prefix to fail")
+
+
+def test_summary_counts_endpoint_revisions_and_checks_outward_movement():
+    before = pen(direction="up", end_date="2024-01-05", end_price="12", status="confirmed", end_center_index=6)
+    after = pen(direction="up", end_date="2024-01-08", end_price="13", status="provisional", end_center_index=8)
+    snapshots = [{"raw_count": 12, "as_of_date": "2024-01-08", "changes": [{"type": "modified", "changed_fields": ["end_endpoint", "status"], "identity": {"direction": "up", "start_date": "2024-01-01"}, "before": before, "after": after}]}]
+    summary = summarize_changes(snapshots)
+    assert summary["endpoint_revision_count"] == 1
+    assert summary["endpoint_revision_pen_count"] == 1
+    assert summary["status_transition_counts"] == {"confirmed->provisional": 1}
+    assert summary["endpoint_revision_invariant_violations"] == []
+
+
+def test_summary_flags_endpoint_revision_that_is_not_more_extreme():
+    before = pen(direction="down", end_date="2024-01-05", end_price="9", status="confirmed", end_center_index=6)
+    after = pen(direction="down", end_date="2024-01-08", end_price="9.5", status="provisional", end_center_index=8)
+    snapshots = [{"raw_count": 12, "as_of_date": "2024-01-08", "changes": [{"type": "modified", "changed_fields": ["end_endpoint", "status"], "identity": {"direction": "down", "start_date": "2024-01-01"}, "before": before, "after": after}]}]
+    summary = summarize_changes(snapshots)
+    assert len(summary["endpoint_revision_invariant_violations"]) == 1
+    violation = summary["endpoint_revision_invariant_violations"][0]
+    assert violation["moved_later"] is True
+    assert violation["moved_more_extreme"] is False

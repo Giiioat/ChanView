@@ -102,6 +102,65 @@ def diff_pen_chains(
     return changes
 
 
+def summarize_changes(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate prefix changes and verify endpoint revisions move outward."""
+    event_counts: Counter[str] = Counter()
+    changed_fields: Counter[str] = Counter()
+    status_transitions: Counter[str] = Counter()
+    revisions_per_pen: Counter[tuple[str, str]] = Counter()
+    violations: list[dict[str, Any]] = []
+    endpoint_revision_count = 0
+    status_only_count = 0
+
+    for snapshot in snapshots:
+        for change in snapshot["changes"]:
+            change_type = change["type"]
+            event_counts[change_type] += 1
+            fields = change.get("changed_fields", [])
+            changed_fields.update(fields)
+            if change_type != "modified":
+                continue
+            before, after = change["before"], change["after"]
+            if before["status"] != after["status"]:
+                transition = str(before["status"]) + "->" + str(after["status"])
+                status_transitions[transition] += 1
+            if fields == ["status"]:
+                status_only_count += 1
+            if "end_endpoint" not in fields:
+                continue
+            endpoint_revision_count += 1
+            identity = change["identity"]
+            key = (identity["direction"], identity["start_date"])
+            revisions_per_pen[key] += 1
+            moved_later = after["end_center_index"] > before["end_center_index"]
+            if identity["direction"] == "up":
+                moved_more_extreme = float(after["end_price"]) > float(before["end_price"])
+            else:
+                moved_more_extreme = float(after["end_price"]) < float(before["end_price"])
+            if not moved_later or not moved_more_extreme:
+                violations.append({
+                    "raw_count": snapshot["raw_count"],
+                    "as_of_date": snapshot["as_of_date"],
+                    "identity": identity,
+                    "moved_later": moved_later,
+                    "moved_more_extreme": moved_more_extreme,
+                    "before": {"end_date": before["end_date"], "end_price": before["end_price"], "end_center_index": before["end_center_index"]},
+                    "after": {"end_date": after["end_date"], "end_price": after["end_price"], "end_center_index": after["end_center_index"]},
+                })
+    most_revised = sorted(revisions_per_pen.items(), key=lambda item: (-item[1], item[0][1], item[0][0]))[:10]
+    return {
+        "event_counts": dict(event_counts),
+        "changed_field_counts": dict(changed_fields),
+        "status_transition_counts": dict(status_transitions),
+        "status_only_modifications": status_only_count,
+        "endpoint_revision_count": endpoint_revision_count,
+        "endpoint_revision_pen_count": len(revisions_per_pen),
+        "max_endpoint_revisions_for_one_pen": max(revisions_per_pen.values(), default=0),
+        "most_revised_pens": [{"direction": key[0], "start_date": key[1], "revision_count": count} for key, count in most_revised],
+        "endpoint_revision_invariant_violations": violations,
+    }
+
+
 def build_prefix_report(raw_klines: list[Kline], start_prefix: int = 2) -> dict:
     if start_prefix < 1 or start_prefix > len(raw_klines):
         raise ValueError("start_prefix must be within the raw K-line sequence")
@@ -129,6 +188,7 @@ def build_prefix_report(raw_klines: list[Kline], start_prefix: int = 2) -> dict:
         previous_pens = current_pens
 
     final_result = analyze_klines(raw_klines)
+    summary = summarize_changes(snapshots)
     return {
         "symbol": final_result["metadata"]["symbol"],
         "adjust": final_result["metadata"]["adjust"],
@@ -136,6 +196,7 @@ def build_prefix_report(raw_klines: list[Kline], start_prefix: int = 2) -> dict:
         "recalculation": "full_prefix_recalculation",
         "matching_rule": "direction + start_date; start-anchor changes are removal + addition",
         "total_change_events": dict(totals),
+        "summary": summary,
         "prefixes_with_changes": len(snapshots),
         "change_snapshots": snapshots,
         "final_pen_count": len(final_result["pens"]),
