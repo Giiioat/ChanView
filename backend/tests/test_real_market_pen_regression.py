@@ -226,3 +226,52 @@ def test_real_market_other_high_revision_pens_resolve_only_after_pending_reversa
                 assert Decimal(new["low"]) < Decimal(old["low"])
 
         assert final_pen["end_fractal_index"] == case["revisions"][-1][0]
+
+
+
+def test_all_real_market_anchor_revisions_have_pending_and_extend_the_extreme():
+    saved = json.loads(REAL_DATASET.read_text(encoding="utf-8"))
+    raw_klines = [Kline.model_validate(item) for item in saved["raw_klines"]]
+    result = analyze_klines(raw_klines)
+    fractals = result["fractals"]
+    trace = result["pen_trace"]
+
+    replacements = [
+        event for event in trace
+        if event["action"] == "replaced_anchor"
+    ]
+    assert len(replacements) == 53
+
+    for event in replacements:
+        new_index = event["fractal_index"]
+        old_index = event["replaced_fractal_index"]
+        pending_index = event["pending_fractal_index"]
+        new = fractals[new_index]
+        old = fractals[old_index]
+        pending = fractals[pending_index]
+
+        # A same-kind endpoint can only replace the active anchor after an
+        # opposite-kind candidate was held as pending between the two.
+        assert new["kind"] == old["kind"]
+        assert pending["kind"] != old["kind"]
+        assert old["center_index"] < pending["center_index"] < new["center_index"]
+
+        # The replacement must extend the current directional extreme.
+        if new["kind"] == "top":
+            assert Decimal(new["high"]) > Decimal(old["high"])
+        else:
+            assert new["kind"] == "bottom"
+            assert Decimal(new["low"]) < Decimal(old["low"])
+
+        assert any(
+            item["action"] == "anchor_replaced"
+            and item["fractal_index"] == old_index
+            and item["replacement_fractal_index"] == new_index
+            for item in trace
+        )
+        assert any(
+            item["action"] == "pending_cleared"
+            and item["fractal_index"] == pending_index
+            and item["resolver_fractal_index"] == new_index
+            for item in trace
+        )
