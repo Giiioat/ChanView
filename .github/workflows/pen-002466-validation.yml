@@ -1,0 +1,40 @@
+name: PEN-V2 002466 real-market validation
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - "backend/scripts/fetch_002466_validation.py"
+      - ".github/workflows/pen-002466-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate-002466:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Fetch, cross-check and replay 002466
+        run: python -m scripts.fetch_002466_validation --output-dir results/002466_validation
+      - name: Upload 002466 validation artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pen-v2-002466-validation
+          path: backend/results/002466_validation/
+          if-no-files-found: error
+          retention-days: 14
