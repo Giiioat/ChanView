@@ -337,6 +337,18 @@ def test_deterministic_generated_sequences_preserve_pen_chain_and_trace_invarian
         assert pens == build_pens(source), f"case={case_index}"
         assert {event["fractal_index"] for event in trace} == set(range(len(source)))
 
+        # Same-kind compression makes the candidate stream strictly
+        # alternating. After an invalid opposite candidate, the next
+        # candidate must match the active anchor and resolve pending. Thus
+        # these two defensive state-machine branches are unreachable for
+        # valid compressed input under PEN-V1.
+        assert not any(event["action"] == "pending_replaced" for event in trace)
+        assert not any(
+            event["action"] == "not_used"
+            and event["reason"] == "same_kind_without_pending_reversal"
+            for event in trace
+        )
+
         for pen in pens:
             assert pen.end_fractal_index > pen.start_fractal_index
             assert pen.end_center_index - pen.start_center_index >= MIN_CENTER_GAP
