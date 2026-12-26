@@ -77,3 +77,63 @@ def test_real_market_dataset_has_valid_extension_confirmation_chain():
         f"up={sum(p['direction']=='up' for p in pens)} "
         f"down={sum(p['direction']=='down' for p in pens)}"
     )
+
+
+
+def test_002466_real_market_replay_matches_saved_snapshot_and_source_comparison():
+    data_dir = Path(__file__).resolve().parents[1] / "results" / "002466_validation"
+    input_data = json.loads(
+        (data_dir / "chan_002466_2024-01-01_2026-12-25.json").read_text(encoding="utf-8")
+    )
+    saved_replay = json.loads(
+        (data_dir / "chan_002466_replayed.json").read_text(encoding="utf-8")
+    )
+    source_comparison = json.loads(
+        (data_dir / "source_comparison.json").read_text(encoding="utf-8")
+    )
+
+    raw = [Kline.model_validate(item) for item in input_data["raw_klines"]]
+    result = analyze_klines(raw)
+    metadata, pens = result["metadata"], result["pens"]
+
+    assert metadata["symbol"] == "002466"
+    assert metadata["adjust"] == "qfq"
+    assert metadata["start_date"] == "2024-01-02"
+    assert metadata["end_date"] == "2026-12-25"
+    assert metadata["raw_kline_count"] == 723
+    assert metadata["normalized_kline_count"] == 568
+    assert metadata["fractal_count"] == 260
+    assert metadata["pen_count"] == 55
+    assert sum(p["direction"] == "up" for p in pens) == 28
+    assert sum(p["direction"] == "down" for p in pens) == 27
+    assert sum(p["status"] == "confirmed" for p in pens) == 54
+    assert sum(p["status"] == "provisional" for p in pens) == 1
+    assert result["fractals"] == saved_replay["fractals"]
+    assert result["pens"] == saved_replay["pens"]
+
+    strict = source_comparison["strict_checks"]
+    assert source_comparison["sources"]["baostock"]["rows"] == 723
+    assert source_comparison["sources"]["sina"]["rows"] == 723
+    assert source_comparison["pairwise"][0]["common_dates"] == 723
+    assert strict["same_trade_dates"] is True
+    assert strict["ohlc_mismatch_count"] == 0
+    assert strict["volume_max_abs_diff"] == 0
+    assert strict["amount_max_abs_diff"] == 0.5
+
+
+def test_002466_prefix_audit_has_no_confirmed_pen_freeze_violations():
+    from scripts.analyze_pen_prefix_changes import build_prefix_report
+
+    data_dir = Path(__file__).resolve().parents[1] / "results" / "002466_validation"
+    input_data = json.loads(
+        (data_dir / "chan_002466_2024-01-01_2026-12-25.json").read_text(encoding="utf-8")
+    )
+    raw = [Kline.model_validate(item) for item in input_data["raw_klines"]]
+    report = build_prefix_report(raw)
+    summary = report["summary"]
+
+    assert summary["confirmed_pen_freeze_violation_count"] == 0
+    assert summary["endpoint_revision_invariant_violations"] == []
+    assert summary["endpoint_revision_count"] == 57
+    assert summary["endpoint_revision_pen_count"] == 23
+    assert summary["max_endpoint_revisions_for_one_pen"] == 6
