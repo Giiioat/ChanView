@@ -79,12 +79,12 @@ def test_pen_review_inline_javascript_passes_node_syntax_check():
 
 def test_fractal_markers_take_click_priority_over_pen_lines():
     source = PAGE.read_text(encoding="utf-8")
-    handler = re.search(
-        r'canvas\.addEventListener\("click",e=>\{(.*?)\}\);',
-        source,
-        flags=re.DOTALL,
-    )
-    assert handler, "chart click handler must exist"
-    body = handler.group(1)
-    assert body.index("hitFractals.forEach") < body.index("hitSegments.forEach")
-    assert "showFractal(fractalBest)" in body
+    handler_start = source.index('canvas.addEventListener("click",e=>{')
+    fractal_hit = source.index("hitFractals.forEach", handler_start)
+    segment_hit = source.index("hitSegments.forEach", handler_start)
+    fractal_select = source.index("showFractal(fractalBest)", fractal_hit)
+    pen_select = source.index("showPen(best)", segment_hit)
+
+    assert handler_start < fractal_hit < segment_hit
+    assert fractal_select < segment_hit
+    assert pen_select > segment_hit
