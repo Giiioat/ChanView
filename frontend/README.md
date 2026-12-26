@@ -49,3 +49,15 @@ python -m http.server 8000
 ```
 
 打开 `http://localhost:8000/frontend/pen_review.html`。若未重新生成带 Trace 的 JSON，页面仍可查看 K 线、笔和分型，但分型详情会提示缺少 Trace 数据。
+
+
+## 笔端点变化审计
+
+运行以下命令生成逐根追加 K 线的笔变化报告：
+
+```bash
+cd backend
+python -m scripts.analyze_pen_prefix_changes
+```
+
+默认输出到 `backend/results/chan_600000_2024-01-01_2026-12-25_pen_prefix_changes.json`。在审查页顶部“导入笔变化审计 JSON”选择该文件，再选择一支历史笔，即可查看每次新增、移除、端点修改和状态变化。该报告与图表分析 JSON 分开生成；导入仅用于审计展示，不会修改行情或算法结果。

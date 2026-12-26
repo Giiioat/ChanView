@@ -157,3 +157,39 @@ def test_trace_link_navigation_scrolls_to_related_fractal_and_escapes_text(revie
     trace.locator('button[data-fractal-index="0"]').click()
     assert page.locator("#detailTitle").inner_text().startswith("分型 0")
     assert "2024-01-02" in page.locator("#rangeLabel").inner_text()
+
+
+
+def test_audit_report_upload_renders_per_pen_revision_timeline(review_page):
+    page = review_page
+    report = {
+        "raw_kline_count": 20,
+        "summary": {
+            "endpoint_revision_count": 1,
+            "status_only_modifications": 1,
+            "endpoint_revision_invariant_violations": [],
+        },
+        "change_snapshots": [{
+            "raw_count": 12,
+            "as_of_date": "2024-01-08",
+            "changes": [{
+                "type": "modified",
+                "changed_fields": ["end_endpoint"],
+                "identity": {"direction": "up", "start_date": "2024-01-01"},
+                "before": {"end_date": "2024-01-05", "end_price": "12", "status": "confirmed"},
+                "after": {"end_date": "2024-01-08", "end_price": "13", "status": "confirmed"},
+            }],
+        }],
+    }
+    page.locator("#auditFile").set_input_files({
+        "name": "audit.json",
+        "mimeType": "application/json",
+        "buffer": json.dumps(report).encode(),
+    })
+    assert "端点替换 1 次" in page.locator("#auditSummary").inner_text()
+    select = page.locator("#auditPen")
+    assert not select.is_disabled()
+    select.select_option("up|2024-01-01")
+    assert "向上笔" in page.locator("#auditTitle").inner_text()
+    assert "2024-01-05" in page.locator("#auditTimeline").inner_text()
+    assert "2024-01-08" in page.locator("#auditTimeline").inner_text()

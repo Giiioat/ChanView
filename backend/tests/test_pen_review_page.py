@@ -37,7 +37,7 @@ def test_pen_review_page_has_unique_ids_and_required_controls():
     required = {
         "chart", "showPens", "showFractals", "fractalMode", "showVolume",
         "rangeStart", "rangeEnd", "applyRange", "resetRange", "windowSize",
-        "traceEvents", "detailTitle", "detailBody", "penList",
+        "traceEvents", "detailTitle", "detailBody", "penList", "auditFile", "auditPen", "auditSummary", "auditTimeline",
     }
     assert required.issubset(set(parser.ids))
     assert parser.scripts == 1
