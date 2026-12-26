@@ -186,6 +186,10 @@ def test_audit_report_upload_renders_per_pen_revision_timeline(review_page):
         "mimeType": "application/json",
         "buffer": json.dumps(report).encode(),
     })
+    # FileReader.onload is asynchronous; wait for the import result before asserting.
+    page.wait_for_function(
+        "() => document.querySelector('#auditSummary').textContent.includes('已加载 audit.json')"
+    )
     assert "端点替换 1 次" in page.locator("#auditSummary").inner_text()
     select = page.locator("#auditPen")
     assert not select.is_disabled()
