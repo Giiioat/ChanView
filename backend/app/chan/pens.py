@@ -113,46 +113,71 @@ def analyze_pens(fractals: Sequence[Fractal]) -> tuple[tuple[Pen, ...], list[dic
             emit(i, "not_used", "fewer_than_two_fractals")
         return (), trace
 
-    # Compress consecutive same-kind runs while retaining provenance.
+    # Before the first pen exists, compress only the uncommitted candidate
+    # tail. The first valid pair is committed immediately when its right
+    # endpoint arrives; later same-kind fractals must then pass through the
+    # PEN-V2 state machine and may not rewrite a confirmed endpoint.
     candidates: list[tuple[int, Fractal]] = []
-    for i, candidate in enumerate(source):
+    rejected_pairs: set[tuple[int, int]] = set()
+    first_pair: tuple[int, int] | None = None
+    chain_input_index: int | None = None
+
+    for input_index, candidate in enumerate(source):
         if not candidates or candidates[-1][1].kind is not candidate.kind:
-            candidates.append((i, candidate))
-            emit(i, "kept", "new_alternating_candidate")
-            continue
-        previous_i, previous = candidates[-1]
-        if _more_extreme(candidate, previous):
-            candidates[-1] = (i, candidate)
-            emit(previous_i, "removed_by_compression", "less_extreme_same_kind", kept_fractal_index=i)
-            emit(i, "kept", "more_extreme_same_kind", replaced_fractal_index=previous_i)
+            candidates.append((input_index, candidate))
+            emit(input_index, "kept", "new_alternating_candidate")
         else:
-            emit(i, "removed_by_compression", "not_more_extreme_or_equal", kept_fractal_index=previous_i)
+            previous_i, previous = candidates[-1]
+            if _more_extreme(candidate, previous):
+                candidates[-1] = (input_index, candidate)
+                emit(previous_i, "removed_by_compression", "less_extreme_same_kind",
+                     kept_fractal_index=input_index)
+                emit(input_index, "kept", "more_extreme_same_kind",
+                     replaced_fractal_index=previous_i)
+            else:
+                emit(input_index, "removed_by_compression",
+                     "not_more_extreme_or_equal", kept_fractal_index=previous_i)
 
-    if len(candidates) < 2:
-        return (), trace
-
-    first_pair_index = None
-    for pos in range(len(candidates) - 1):
-        left, right = candidates[pos], candidates[pos + 1]
-        error = _pair_error(left, right)
-        if error is None:
-            first_pair_index = pos
-            emit(left[0], "initial_pen_start", "first_valid_adjacent_pair", paired_fractal_index=right[0])
-            emit(right[0], "initial_pen_end", "first_valid_adjacent_pair", paired_fractal_index=left[0])
+        # A same-kind replacement can change the validity of the final
+        # pre-chain pair, so re-check the current candidate list after each
+        # input. Any earlier valid pair would already have started the chain.
+        for pos in range(len(candidates) - 1):
+            left, right = candidates[pos], candidates[pos + 1]
+            pair_id = (left[0], right[0])
+            error = _pair_error(left, right)
+            if error is not None:
+                if pair_id not in rejected_pairs:
+                    emit(left[0], "initial_pair_rejected", error,
+                         paired_fractal_index=right[0],
+                         center_gap=right[1].center_index-left[1].center_index)
+                    rejected_pairs.add(pair_id)
+                continue
+            first_pair = (pos, pos + 1)
+            chain_input_index = input_index
+            emit(left[0], "initial_pen_start", "first_valid_adjacent_pair",
+                 paired_fractal_index=right[0])
+            emit(right[0], "initial_pen_end", "first_valid_adjacent_pair",
+                 paired_fractal_index=left[0])
             break
-        emit(left[0], "initial_pair_rejected", error, paired_fractal_index=right[0],
-             center_gap=right[1].center_index-left[1].center_index)
+        if first_pair is not None:
+            break
 
-    if first_pair_index is None:
+    if first_pair is None:
         for i, _ in candidates:
             emit(i, "not_used", "no_valid_initial_adjacent_pair")
         return (), trace
 
-    pens: list[Pen] = [_make_pen(candidates[first_pair_index], candidates[first_pair_index + 1])]
-    anchor = candidates[first_pair_index + 1]
+    left_pos, right_pos = first_pair
+    pens: list[Pen] = [_make_pen(candidates[left_pos], candidates[right_pos])]
+    anchor = candidates[right_pos]
     pending: tuple[int, Fractal] | None = None
 
-    for candidate in candidates[first_pair_index + 2:]:
+    # From this point onward, do not run same-kind compression globally.
+    # Only a pending reversal can propose replacing the active anchor, and
+    # only while the previous pen is still provisional.
+    assert chain_input_index is not None
+    for input_index in range(chain_input_index + 1, len(source)):
+        candidate = (input_index, source[input_index])
         gap = candidate[1].center_index - anchor[1].center_index
         if candidate[1].kind is anchor[1].kind:
             if pending is None:
@@ -198,7 +223,8 @@ def analyze_pens(fractals: Sequence[Fractal]) -> tuple[tuple[Pen, ...], list[dic
                 emit(pending[0], "pending_replaced", "newer_opposite_candidate",
                      replacement_fractal_index=candidate[0])
             pending = candidate
-            emit(candidate[0], "pending", error, anchor_fractal_index=anchor[0], center_gap=gap)
+            emit(candidate[0], "pending", error, anchor_fractal_index=anchor[0],
+                 center_gap=gap)
 
     if pending is not None:
         emit(pending[0], "pending_unresolved", "end_of_input_before_same_kind_resolution",
