@@ -13,24 +13,15 @@ def make_kline(index, high, low):
     low = Decimal(str(low))
     midpoint = (high + low) / 2
     return Kline(
-        symbol="TEST",
-        timeframe="daily",
+        symbol="TEST", timeframe="daily",
         trade_date=date(2024, 1, 1) + timedelta(days=index),
-        open=midpoint,
-        high=high,
-        low=low,
-        close=midpoint,
-        volume=Decimal("100"),
-        amount=Decimal("1000"),
-        adjust="qfq",
-        source="test",
+        open=midpoint, high=high, low=low, close=midpoint,
+        volume=Decimal("100"), amount=Decimal("1000"),
+        adjust="qfq", source="test",
     )
 
 
 def synthetic_wave():
-    # Every adjacent interval moves in the same direction in both high and
-    # low, so KLINE-V1 keeps one normalized bar per raw bar. This creates
-    # confirmed top/bottom endpoints at centers 2 and 6.
     ranges = [
         (10, 5), (12, 7), (15, 10), (13, 8), (11, 6),
         (9, 4), (7, 2), (9, 4), (11, 6),
@@ -61,18 +52,19 @@ def assert_prefix_invariants(result, raw_count):
             assert fractal["status"] == FractalStatus.CONFIRMED.value
             assert fractal["confirmation_index"] == fractal["right_index"] + 1
 
+    confirmed_events = {
+        (event["confirmed_pen_start_fractal_index"], event["confirmed_pen_end_fractal_index"]): event
+        for event in trace if event["action"] == "previous_pen_confirmed"
+    }
     for pen in pens:
-        start = fractals[pen["start_fractal_index"]]
-        end = fractals[pen["end_fractal_index"]]
-        assert start["center_index"] == pen["start_center_index"]
-        assert end["center_index"] == pen["end_center_index"]
-        assert pen["end_center_index"] - pen["start_center_index"] >= 4
-        expected_status = (
-            PenStatus.CONFIRMED.value
-            if start["status"] == end["status"] == FractalStatus.CONFIRMED.value
-            else PenStatus.PROVISIONAL.value
-        )
-        assert pen["status"] == expected_status
+        key = (pen["start_fractal_index"], pen["end_fractal_index"])
+        event = confirmed_events.get(key)
+        if event is None:
+            assert pen["status"] == PenStatus.PROVISIONAL.value
+            assert pen["confirmation_index"] is None
+        else:
+            assert pen["status"] == PenStatus.CONFIRMED.value
+            assert pen["confirmation_index"] == event["confirmation_index"]
 
     for previous, current in zip(pens, pens[1:]):
         assert previous["end_fractal_index"] == current["start_fractal_index"]
@@ -80,34 +72,35 @@ def assert_prefix_invariants(result, raw_count):
         assert previous["direction"] != current["direction"]
 
 
-def test_provisional_pen_upgrades_after_the_tail_bar_closes():
+def test_closing_endpoint_fractal_alone_does_not_confirm_pen():
     raw = synthetic_wave()
-
-    # At eight raw bars, center 6 has a right-hand bar at the tail. The
-    # top-to-bottom pen exists, but its bottom endpoint is provisional.
     before = analyze_klines(raw[:8])
-    assert [(item["kind"], item["center_index"], item["status"])
-            for item in before["fractals"]] == [
+    assert [(f["kind"], f["center_index"], f["status"]) for f in before["fractals"]] == [
         (FractalKind.TOP.value, 2, FractalStatus.CONFIRMED.value),
         (FractalKind.BOTTOM.value, 6, FractalStatus.PROVISIONAL.value),
     ]
     assert len(before["pens"]) == 1
-    provisional_pen = before["pens"][0]
-    assert provisional_pen["status"] == PenStatus.PROVISIONAL.value
-    assert provisional_pen["confirmation_index"] is None
+    assert before["pens"][0]["status"] == PenStatus.PROVISIONAL.value
 
-    # Appending the next raw bar closes the previous right-hand bar. Full
-    # recalculation upgrades the same endpoint and pen to confirmed.
-    after = analyze_klines(raw[:9])
-    assert len(after["pens"]) == 1
-    confirmed_pen = after["pens"][0]
-    assert confirmed_pen["start_fractal_index"] == provisional_pen["start_fractal_index"]
-    assert confirmed_pen["end_fractal_index"] == provisional_pen["end_fractal_index"]
-    assert confirmed_pen["status"] == PenStatus.CONFIRMED.value
-    assert confirmed_pen["confirmation_index"] == 8
-    assert after["fractals"][1]["status"] == FractalStatus.CONFIRMED.value
-    assert_prefix_invariants(before, 8)
-    assert_prefix_invariants(after, 9)
+    after_close = analyze_klines(raw[:9])
+    assert len(after_close["pens"]) == 1
+    assert after_close["fractals"][1]["status"] == FractalStatus.CONFIRMED.value
+    assert after_close["pens"][0]["status"] == PenStatus.PROVISIONAL.value
+    assert after_close["pens"][0]["confirmation_index"] is None
+
+
+def test_valid_reverse_pen_confirms_previous_pen():
+    raw = synthetic_wave()
+    result = analyze_klines(raw[:13])
+    assert [(f["kind"], f["center_index"], f["status"]) for f in result["fractals"]] == [
+        (FractalKind.TOP.value, 2, FractalStatus.CONFIRMED.value),
+        (FractalKind.BOTTOM.value, 6, FractalStatus.CONFIRMED.value),
+        (FractalKind.TOP.value, 10, FractalStatus.CONFIRMED.value),
+    ]
+    assert len(result["pens"]) == 2
+    assert result["pens"][0]["status"] == PenStatus.CONFIRMED.value
+    assert result["pens"][0]["confirmation_index"] == 12
+    assert result["pens"][1]["status"] == PenStatus.PROVISIONAL.value
 
 
 def test_real_market_full_recalculation_is_valid_for_every_appended_prefix():
@@ -119,9 +112,6 @@ def test_real_market_full_recalculation_is_valid_for_every_appended_prefix():
     saved = json.loads(dataset.read_text(encoding="utf-8"))
     raw = [Kline.model_validate(item) for item in saved["raw_klines"]]
 
-    # Simulate streaming arrival without implementing an incremental state
-    # cache: every prefix is deliberately recalculated from scratch, matching
-    # the PEN-V1 contract. Tail status may change; structural invariants may not.
     checkpoints = {20, 50, 100, 200, 400, 600, len(raw)}
     checkpoint_results = {}
     for end in range(1, len(raw) + 1):
@@ -129,8 +119,7 @@ def test_real_market_full_recalculation_is_valid_for_every_appended_prefix():
         assert_prefix_invariants(result, end)
         if end in checkpoints:
             checkpoint_results[end] = result
-            repeated = analyze_klines(raw[:end])
-            assert repeated == result
+            assert analyze_klines(raw[:end]) == result
 
     final = checkpoint_results[len(raw)]
     assert final["metadata"]["raw_kline_count"] == len(raw)

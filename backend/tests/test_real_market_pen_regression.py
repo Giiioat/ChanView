@@ -29,9 +29,17 @@ def test_real_market_dataset_has_valid_extension_confirmation_chain():
     assert len(fractals) == 231
     assert pens
     assert pens[-1]["status"] == PenStatus.PROVISIONAL.value
-    assert all(p["status"] == PenStatus.CONFIRMED.value for p in pens[:-1])
+    assert all(
+        p["status"] == PenStatus.CONFIRMED.value
+        for p in pens[:-2]
+    )
+    assert sum(p["status"] == PenStatus.PROVISIONAL.value for p in pens) <= 2
     assert {e["fractal_index"] for e in trace} == set(range(len(fractals)))
 
+    confirmed_events = {
+        (e["confirmed_pen_start_fractal_index"], e["confirmed_pen_end_fractal_index"]): e
+        for e in trace if e["action"] == "previous_pen_confirmed"
+    }
     for pen in pens:
         start = fractals[pen["start_fractal_index"]]
         end = fractals[pen["end_fractal_index"]]
@@ -45,19 +53,27 @@ def test_real_market_dataset_has_valid_extension_confirmation_chain():
             assert start["kind"] == "top" and end["kind"] == "bottom"
             assert float(pen["end_price"]) < float(pen["start_price"])
 
+        event = confirmed_events.get(
+            (pen["start_fractal_index"], pen["end_fractal_index"])
+        )
+        if event is None:
+            assert pen["status"] == PenStatus.PROVISIONAL.value
+            assert pen["confirmation_index"] is None
+        else:
+            assert pen["status"] == PenStatus.CONFIRMED.value
+            assert pen["confirmation_index"] == event["confirmation_index"]
+
     for previous, current in zip(pens, pens[1:]):
         assert previous["end_fractal_index"] == current["start_fractal_index"]
         assert previous["end_center_index"] == current["start_center_index"]
         assert previous["direction"] != current["direction"]
-        assert previous["confirmation_index"] == fractals[current["end_fractal_index"]]["confirmation_index"]
 
     print(
         "PEN_V2_REAL_MARKET "
-        f"raw={metadata['raw_kline_count']} "
-        f"normalized={metadata['normalized_kline_count']} "
-        f"fractals={metadata['fractal_count']} "
-        f"pens={len(pens)} "
-        f"confirmed={len(pens)-1} provisional=1 "
+        f"raw={metadata['raw_kline_count']} normalized={metadata['normalized_kline_count']} "
+        f"fractals={metadata['fractal_count']} pens={len(pens)} "
+        f"confirmed={sum(p['status']=='confirmed' for p in pens)} "
+        f"provisional={sum(p['status']=='provisional' for p in pens)} "
         f"up={sum(p['direction']=='up' for p in pens)} "
         f"down={sum(p['direction']=='down' for p in pens)}"
     )
