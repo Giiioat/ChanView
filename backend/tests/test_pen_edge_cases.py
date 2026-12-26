@@ -1,4 +1,5 @@
 import json
+import random
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -311,3 +312,62 @@ def test_trace_records_unresolved_pending_only_at_the_tail():
     assert unresolved[0]["fractal_index"] == 2
     assert unresolved[0]["anchor_fractal_index"] == 1
     assert unresolved[0]["center_gap"] == 3
+
+
+
+def test_deterministic_generated_sequences_preserve_pen_chain_and_trace_invariants():
+    rng = random.Random(20261226)
+
+    for case_index in range(60):
+        source = []
+        center = 2
+        kind = FractalKind.BOTTOM if case_index % 2 == 0 else FractalKind.TOP
+        for _ in range(18):
+            center += rng.choice((2, 3, 4, 5))
+            low = rng.randint(5, 25)
+            high = low + rng.randint(0, 15)
+            source.append(fractal(center, kind, high, low))
+            kind = (
+                FractalKind.TOP
+                if kind is FractalKind.BOTTOM
+                else FractalKind.BOTTOM
+            )
+
+        pens, trace = analyze_pens(source)
+        assert pens == build_pens(source), f"case={case_index}"
+        assert {event["fractal_index"] for event in trace} == set(range(len(source)))
+
+        for pen in pens:
+            assert pen.end_fractal_index > pen.start_fractal_index
+            assert pen.end_center_index - pen.start_center_index >= MIN_CENTER_GAP
+            assert pen.start_kind is not pen.end_kind
+            if pen.direction is PenDirection.UP:
+                assert pen.start_kind is FractalKind.BOTTOM
+                assert pen.end_kind is FractalKind.TOP
+                assert pen.end_price > pen.start_price
+            else:
+                assert pen.start_kind is FractalKind.TOP
+                assert pen.end_kind is FractalKind.BOTTOM
+                assert pen.end_price < pen.start_price
+
+        for previous, current in zip(pens, pens[1:]):
+            assert previous.end_fractal_index == current.start_fractal_index
+            assert previous.end_center_index == current.start_center_index
+            assert previous.direction is not current.direction
+
+        for event in trace:
+            assert 0 <= event["fractal_index"] < len(source)
+            for field in (
+                "paired_fractal_index",
+                "kept_fractal_index",
+                "replaced_fractal_index",
+                "replacement_fractal_index",
+                "pending_fractal_index",
+                "resolver_fractal_index",
+                "anchor_fractal_index",
+                "start_fractal_index",
+            ):
+                if field in event:
+                    assert 0 <= event[field] < len(source), (
+                        case_index, event, field
+                    )
