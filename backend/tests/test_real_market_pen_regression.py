@@ -177,7 +177,6 @@ def test_real_market_high_revision_candidates_cannot_cross_confirmed_pen_boundar
                     assert Decimal(new["high"]) > Decimal(actual_anchor["high"])
                 else:
                     assert Decimal(new["low"]) < Decimal(actual_anchor["low"])
-                assert Decimal(new["low"]) < Decimal(actual_anchor["low"])
 
 
 def test_all_real_market_pen_v1_anchor_revisions_are_frozen_in_pen_v2():
