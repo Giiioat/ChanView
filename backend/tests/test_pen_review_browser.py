@@ -30,7 +30,7 @@ def review_page():
             def add_mock_trace(route):
                 response = route.fetch()
                 payload = response.json()
-                last_index = len(payload["fractals"]) - 1
+                last_index = payload["pens"][-1]["end_fractal_index"]
                 payload["pen_trace"] = [{
                     "fractal_index": last_index,
                     "center_index": payload["fractals"][last_index]["center_index"],
@@ -103,7 +103,7 @@ def test_dragging_chart_does_not_select_a_pen(review_page):
 def test_trace_link_navigation_scrolls_to_related_fractal_and_escapes_text(review_page):
     page = review_page
     dataset = page._chan_dataset
-    fractal_index = len(dataset["fractals"]) - 1
+    fractal_index = dataset["pens"][-1]["end_fractal_index"]
     fractal = dataset["fractals"][fractal_index]
     raw = dataset["raw_klines"]
     raw_index = fractal["center_start_raw_index"]
