@@ -128,3 +128,100 @@ def test_real_market_up_pen_endpoint_revisions_follow_pending_resolution():
     assert kept["anchor_fractal_index"] == 23
     assert kept["pending_fractal_index"] == 24
     assert kept["price"] == "6.6422416800"
+
+
+
+def test_real_market_other_high_revision_pens_resolve_only_after_pending_reversal():
+    saved = json.loads(REAL_DATASET.read_text(encoding="utf-8"))
+    raw_klines = [Kline.model_validate(item) for item in saved["raw_klines"]]
+    result = analyze_klines(raw_klines)
+    fractals = result["fractals"]
+    trace = result["pen_trace"]
+
+    # Independently reviewed high-revision examples from the prefix audit.
+    # Each tuple is: (new endpoint fractal, replaced endpoint, pending reversal).
+    cases = [
+        {
+            "direction": "up",
+            "start_date": "2026-09-23",
+            "revisions": [
+                (213, 211, 212),
+                (215, 213, 214),
+                (217, 215, 216),
+                (219, 217, 218),
+                (221, 219, 220),
+            ],
+        },
+        {
+            "direction": "down",
+            "start_date": "2026-03-20",
+            "revisions": [
+                (182, 180, 181),
+                (184, 182, 183),
+                (186, 184, 185),
+                (188, 186, 187),
+            ],
+        },
+        {
+            "direction": "down",
+            "start_date": "2025-01-27",
+            "revisions": [
+                (88, 86, 87),
+                (92, 88, 91),
+                (94, 92, 93),
+            ],
+        },
+        {
+            "direction": "up",
+            "start_date": "2025-12-05",
+            "revisions": [
+                (159, 157, 158),
+                (161, 159, 160),
+                (163, 161, 162),
+            ],
+        },
+    ]
+
+    for case in cases:
+        start_index = next(
+            i for i, fractal in enumerate(fractals)
+            if fractal["kind"] == ("bottom" if case["direction"] == "up" else "top")
+            and fractal["center_start_date"] == case["start_date"]
+        )
+        final_pen = next(
+            pen for pen in result["pens"]
+            if pen["direction"] == case["direction"]
+            and pen["start_fractal_index"] == start_index
+        )
+        replacements = [
+            event for event in trace
+            if event["action"] == "replaced_anchor"
+            and event.get("fractal_index") in {item[0] for item in case["revisions"]}
+        ]
+        actual = [
+            (
+                event["fractal_index"],
+                event["replaced_fractal_index"],
+                event["pending_fractal_index"],
+            )
+            for event in replacements
+        ]
+        assert actual == case["revisions"]
+
+        # Every replacement must extend the same-kind anchor in the correct
+        # direction. The short gap between old and new same-kind endpoints is
+        # intentionally not subject to the >=4 opposite-endpoint pen rule.
+        for new_index, old_index, pending_index in case["revisions"]:
+            new = fractals[new_index]
+            old = fractals[old_index]
+            pending = fractals[pending_index]
+            assert pending["kind"] != old["kind"]
+            assert old["center_index"] < pending["center_index"] < new["center_index"]
+            if case["direction"] == "up":
+                assert new["kind"] == "top"
+                assert new["high"] > old["high"]
+            else:
+                assert new["kind"] == "bottom"
+                assert new["low"] < old["low"]
+
+        assert final_pen["end_fractal_index"] == case["revisions"][-1][0]
