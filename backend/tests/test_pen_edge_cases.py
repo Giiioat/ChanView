@@ -177,3 +177,45 @@ def test_duplicate_centers_are_rejected():
             fractal(2, FractalKind.BOTTOM, 12, 8),
             fractal(2, FractalKind.TOP, 20, 14),
         ])
+
+
+
+def test_invalid_price_amplitude_enters_pending_and_more_extreme_anchor_replaces_endpoint():
+    pens, trace = analyze_pens([
+        fractal(2, FractalKind.TOP, 20, 14),
+        fractal(6, FractalKind.BOTTOM, 12, 8),
+        fractal(10, FractalKind.TOP, 7, 5),  # UP amplitude is invalid: 7 <= 8
+        fractal(14, FractalKind.BOTTOM, 11, 7),  # lower low replaces old bottom
+    ])
+
+    assert len(pens) == 1
+    assert pens[0].direction is PenDirection.DOWN
+    assert pens[0].end_center_index == 14
+    assert pens[0].end_price == Decimal("7")
+    assert "pending" in trace_actions(trace, 2)
+    assert "replaced_anchor" in trace_actions(trace, 3)
+    assert any(
+        event["fractal_index"] == 2
+        and event["action"] == "pending"
+        and event["reason"] == "UP pen must have positive price amplitude"
+        for event in trace
+    )
+
+
+def test_invalid_price_pending_is_cleared_when_anchor_kind_candidate_is_not_more_extreme():
+    pens, trace = analyze_pens([
+        fractal(2, FractalKind.TOP, 20, 14),
+        fractal(6, FractalKind.BOTTOM, 12, 8),
+        fractal(10, FractalKind.TOP, 7, 5),  # invalid UP amplitude, becomes pending
+        fractal(14, FractalKind.BOTTOM, 13, 8.5),  # not a lower low
+        fractal(18, FractalKind.TOP, 16, 12),  # valid UP from original bottom
+    ])
+
+    assert len(pens) == 2
+    assert pens[0].direction is PenDirection.DOWN
+    assert pens[0].end_center_index == 6
+    assert pens[1].direction is PenDirection.UP
+    assert pens[1].start_center_index == 6
+    assert pens[1].end_center_index == 18
+    assert "kept_anchor" in trace_actions(trace, 3)
+    assert "pending_cleared" in trace_actions(trace, 2)
