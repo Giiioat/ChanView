@@ -219,3 +219,95 @@ def test_invalid_price_pending_is_cleared_when_anchor_kind_candidate_is_not_more
     assert pens[1].end_center_index == 18
     assert "kept_anchor" in trace_actions(trace, 3)
     assert "pending_cleared" in trace_actions(trace, 2)
+
+
+
+def test_trace_relationship_indices_and_state_transitions_are_consistent():
+    source = [
+        fractal(2, FractalKind.TOP, 20, 14),
+        fractal(6, FractalKind.BOTTOM, 12, 8),
+        fractal(10, FractalKind.TOP, 7, 5),
+        fractal(14, FractalKind.BOTTOM, 11, 7),
+        fractal(18, FractalKind.TOP, 17, 12),
+    ]
+    pens, trace = analyze_pens(source)
+
+    assert len(pens) == 2
+    assert {event["fractal_index"] for event in trace} == set(range(len(source)))
+
+    relationship_fields = (
+        "paired_fractal_index",
+        "kept_fractal_index",
+        "replaced_fractal_index",
+        "replacement_fractal_index",
+        "pending_fractal_index",
+        "resolver_fractal_index",
+        "anchor_fractal_index",
+        "start_fractal_index",
+    )
+    for event in trace:
+        index = event["fractal_index"]
+        fractal_value = source[index]
+        assert event["center_index"] == fractal_value.center_index
+        assert event["kind"] == fractal_value.kind.value
+        assert event["date"] == fractal_value.center_start_date.isoformat()
+        expected_price = (
+            fractal_value.high
+            if fractal_value.kind is FractalKind.TOP
+            else fractal_value.low
+        )
+        assert Decimal(event["price"]) == expected_price
+
+        for field in relationship_fields:
+            if field in event:
+                related = event[field]
+                assert isinstance(related, int)
+                assert 0 <= related < len(source), (event, field, related)
+
+        if "center_gap" in event and "anchor_fractal_index" in event:
+            anchor_index = event["anchor_fractal_index"]
+            expected_gap = abs(
+                source[index].center_index - source[anchor_index].center_index
+            )
+            assert event["center_gap"] == expected_gap
+
+    pending_events = [
+        event for event in trace if event["action"] == "pending"
+    ]
+    assert len(pending_events) == 1
+    assert pending_events[0]["reason"] == "UP pen must have positive price amplitude"
+    pending_index = pending_events[0]["fractal_index"]
+
+    resolution = next(
+        event for event in trace
+        if event["action"] == "pending_cleared"
+        and event["fractal_index"] == pending_index
+    )
+    assert resolution["resolver_fractal_index"] == 3
+
+    replacement = next(
+        event for event in trace
+        if event["action"] == "replaced_anchor"
+    )
+    assert replacement["replaced_fractal_index"] == 1
+    assert replacement["pending_fractal_index"] == pending_index
+
+    # The rebuilt previous pen and its successor must share the replacement.
+    assert pens[0].end_fractal_index == 3
+    assert pens[1].start_fractal_index == 3
+
+
+def test_trace_records_unresolved_pending_only_at_the_tail():
+    source = [
+        fractal(2, FractalKind.BOTTOM, 12, 8),
+        fractal(6, FractalKind.TOP, 20, 14),
+        fractal(9, FractalKind.BOTTOM, 11, 7),
+    ]
+    pens, trace = analyze_pens(source)
+
+    assert len(pens) == 1
+    unresolved = [event for event in trace if event["action"] == "pending_unresolved"]
+    assert len(unresolved) == 1
+    assert unresolved[0]["fractal_index"] == 2
+    assert unresolved[0]["anchor_fractal_index"] == 1
+    assert unresolved[0]["center_gap"] == 3
