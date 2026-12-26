@@ -10,7 +10,7 @@ def pen(
     direction="up", start_date="2024-01-01", start_price="10",
     end_date="2024-01-05", end_price="12", status="provisional",
     start_fractal_index=0, end_fractal_index=1,
-    start_center_index=2, end_center_index=6,
+    start_center_index=2, end_center_index=6, confirmation_index=None,
 ):
     return {
         "direction": direction,
@@ -23,6 +23,7 @@ def pen(
         "end_fractal_index": end_fractal_index,
         "start_center_index": start_center_index,
         "end_center_index": end_center_index,
+        "confirmation_index": confirmation_index,
     }
 
 
@@ -52,6 +53,14 @@ def test_diff_reports_confirmation_without_endpoint_change():
     assert len(changes) == 1
     assert changes[0]["type"] == "modified"
     assert changes[0]["changed_fields"] == ["status"]
+
+
+def test_diff_reports_confirmation_index_change_on_a_confirmed_pen():
+    old = [pen(status="confirmed", confirmation_index=12)]
+    new = [pen(status="confirmed", confirmation_index=16)]
+    changes = diff_pen_chains(old, new)
+    assert len(changes) == 1
+    assert changes[0]["changed_fields"] == ["confirmation_index"]
 
 
 def test_diff_treats_changed_start_anchor_as_removed_and_added():

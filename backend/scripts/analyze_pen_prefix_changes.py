@@ -91,8 +91,6 @@ def diff_pen_chains(
             fields.append("status")
         if old.get("confirmation_index") != pen.get("confirmation_index"):
             fields.append("confirmation_index")
-        if old.get("confirmation_index") != pen.get("confirmation_index"):
-            fields.append("confirmation_index")
 
         if fields:
             changes.append({
