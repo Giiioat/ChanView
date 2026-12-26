@@ -35,8 +35,10 @@ jobs:
         working-directory: backend
         run: |
           python -m scripts.analyze_pen_prefix_changes \
-            --output /tmp/chan_600000_pen_prefix_changes.json
+            --output /tmp/chan_600000_pen_prefix_changes.json \
+            --fail-on-confirmed-freeze-violations
       - name: Upload PEN prefix audit report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: chan-600000-pen-prefix-audit

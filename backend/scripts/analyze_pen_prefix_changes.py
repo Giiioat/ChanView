@@ -246,6 +246,10 @@ def main() -> None:
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--start-prefix", type=int, default=2)
+    parser.add_argument(
+        "--fail-on-confirmed-freeze-violations", action="store_true",
+        help="exit non-zero after writing the report if a prior confirmed pen changed or disappeared",
+    )
     args = parser.parse_args()
 
     saved = json.loads(args.input.read_text(encoding="utf-8"))
@@ -283,6 +287,15 @@ def main() -> None:
             for item in most_changed
         ],
     }, ensure_ascii=False, indent=2))
+    if (
+        args.fail_on_confirmed_freeze_violations
+        and report["summary"]["confirmed_pen_freeze_violation_count"]
+    ):
+        raise SystemExit(
+            "PEN-V2 confirmed-pen freeze audit failed: "
+            f"{report['summary']['confirmed_pen_freeze_violation_count']} violation(s); "
+            f"see {output}"
+        )
 
 
 if __name__ == "__main__":
