@@ -54,6 +54,11 @@ def review_page():
             page.goto(f"http://127.0.0.1:{server.server_port}/frontend/pen_review.html")
             page.locator("#subtitle").wait_for()
             page.wait_for_function("document.querySelector('#subtitle').textContent.includes('600000')")
+            # init() updates the subtitle before it finishes selecting the initial pen.
+            page.wait_for_function(
+                "() => document.querySelector('#detailTitle').textContent.startsWith('第 ') "
+                "&& document.querySelectorAll('.pen-chip').length > 0"
+            )
             page._chan_dataset = dataset
             yield page
             browser.close()
