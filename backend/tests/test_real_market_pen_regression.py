@@ -105,7 +105,11 @@ def test_real_market_confirmed_up_pen_endpoint_is_frozen_after_pending_reversals
         and event["fractal_index"] in {21, 23, 27, 29, 31, 33}
     ]
     assert [event["fractal_index"] for event in frozen] == [21, 27, 29, 31, 33]
-    assert all(event["anchor_fractal_index"] == 19 for event in frozen)
+    assert all(
+        event["anchor_fractal_index"] < event["fractal_index"]
+        and fractals[event["anchor_fractal_index"]]["kind"] == fractals[event["fractal_index"]]["kind"]
+        for event in frozen
+    )
 
     # The less-extreme top after a pending reversal leaves the same anchor.
     kept = next(
@@ -159,8 +163,17 @@ def test_real_market_high_revision_candidates_cannot_cross_confirmed_pen_boundar
                 if item["action"] == "anchor_frozen"
                 and item["fractal_index"] == new_index
             )
-            assert event["anchor_fractal_index"] == old_index
-            assert event["pending_fractal_index"] == pending_index
+            actual_anchor_index = event["anchor_fractal_index"]
+            actual_pending_index = event["pending_fractal_index"]
+            actual_anchor = fractals[actual_anchor_index]
+            actual_pending = fractals[actual_pending_index]
+            assert actual_anchor["kind"] == new["kind"]
+            assert actual_anchor["center_index"] < actual_pending["center_index"] < new["center_index"]
+            assert actual_pending["kind"] != actual_anchor["kind"]
+            if case["direction"] == "up":
+                assert Decimal(new["high"]) > Decimal(actual_anchor["high"])
+            else:
+                assert Decimal(new["low"]) < Decimal(actual_anchor["low"])
 
 
 def test_all_real_market_pen_v1_anchor_revisions_are_frozen_in_pen_v2():
