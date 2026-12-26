@@ -69,6 +69,22 @@ def test_valid_reverse_pen_confirms_previous_pen_only():
     assert pens[1].status is PenStatus.PROVISIONAL
 
 
+def test_confirmation_index_is_not_moved_when_new_pen_endpoint_later_extends():
+    pens = build_pens([
+        f(2, FractalKind.BOTTOM, 12, 8),  # A
+        f(6, FractalKind.TOP, 20, 14),    # C
+        f(10, FractalKind.BOTTOM, 18, 15),# D confirms A->C
+        f(14, FractalKind.BOTTOM, 16, 12),# E extends the new DOWN pen
+    ])
+    assert len(pens) == 2
+    assert pens[0].status is PenStatus.CONFIRMED
+    assert pens[0].end_center_index == 6
+    assert pens[0].confirmation_index == 12
+    assert pens[1].status is PenStatus.PROVISIONAL
+    assert pens[1].end_center_index == 14
+    assert pens[1].end_price == Decimal("12")
+
+
 def test_down_pen_confirmation_is_symmetric():
     pens = build_pens([
         f(2, FractalKind.TOP, 20, 14),

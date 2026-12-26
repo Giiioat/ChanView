@@ -88,7 +88,7 @@ DOWN 笔完全对称：
 6. 后续有效异类配对形成反向新笔；若上一笔两端及新反向笔终点分型均 confirmed，则上一笔升级为 confirmed。新笔始终 provisional。
 7. 将新反向分型设为新的 anchor。
 
-最后一条笔必须为 provisional。正常 FRACTAL-V1 序列中，前序笔在后续有效反向笔形成时确认。
+最后一条笔必须为 provisional。正常 FRACTAL-V1 序列中，前序笔在后续有效反向笔形成时确认。若尾部 provisional 分型本身已经满足反向成笔的价格与间距条件，但该分型尚未稳定，则新反向笔和它前面的待结束笔都保持 provisional；因此尾部最多可能连续出现两条 provisional 笔，待该反向分型升级为 confirmed 后，前一笔才确认。
 
 ## 8. 追加行情
 
