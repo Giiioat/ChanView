@@ -320,3 +320,30 @@ def test_confirmed_anchor_freeze_is_visible_in_trace():
     assert len(frozen) == 1
     assert frozen[0]["fractal_index"] == 3
     assert frozen[0]["anchor_fractal_index"] == 1
+
+
+def test_same_kind_extreme_after_confirmed_chain_start_cannot_be_globally_compressed():
+    from app.chan.pens import analyze_pens
+
+    pens, trace = analyze_pens([
+        fractal(2, FractalKind.BOTTOM, 12, 8),
+        fractal(6, FractalKind.TOP, 20, 14),   # first pair commits here
+        fractal(10, FractalKind.TOP, 23, 16),  # later top is not a pre-chain candidate
+        fractal(14, FractalKind.BOTTOM, 10, 6),
+    ])
+
+    assert len(pens) == 2
+    assert pens[0].end_fractal_index == 1
+    assert pens[1].start_fractal_index == 1
+    assert pens[1].end_fractal_index == 3
+    assert any(
+        event["fractal_index"] == 2
+        and event["action"] == "not_used"
+        and event["reason"] == "same_kind_without_pending_reversal"
+        for event in trace
+    )
+    assert not any(
+        event["fractal_index"] == 1
+        and event["action"] == "removed_by_compression"
+        for event in trace
+    )
