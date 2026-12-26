@@ -42,6 +42,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: chan-600000-pen-prefix-audit
-          path: /tmp/chan_600000_pen_prefix_changes.json
+          path: |
+            /tmp/chan_600000_pen_prefix_changes.json
+            /tmp/chan_600000_replayed.json
           if-no-files-found: warn
           retention-days: 14
