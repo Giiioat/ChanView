@@ -97,3 +97,13 @@ def test_chart_drag_suppresses_followup_click_selection():
     assert "if(dragging&&dragMoved)suppressClick=true" in source
     assert "if(Math.abs(dx)>3)dragMoved=true" in source
     assert 'if(suppressClick){suppressClick=false;return}if(dragging)return' in source
+
+
+
+def test_trace_related_fractals_are_rendered_as_safe_navigation_links():
+    source = PAGE.read_text(encoding="utf-8")
+    assert 'data-fractal-index="' in source
+    assert 'class="trace-link"' in source
+    assert 'showFractal(i)' in source
+    assert 'addEventListener("click",e=>{const b=e.target.closest("button[data-fractal-index]")' in source
+    assert 'esc(e.reason)' in source
