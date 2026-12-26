@@ -8,7 +8,7 @@ from .pens import analyze_pens
 
 
 def analyze_klines(klines: Sequence[Kline]) -> dict:
-    """Run KLINE-V1 -> FRACTAL-V1 -> PEN-V1 and return JSON-ready output."""
+    """Run KLINE-V1 -> FRACTAL-V1 -> PEN-V2 and return JSON-ready output."""
     raw = tuple(klines)
     normalized = normalize_klines(raw)
     fractals = detect_fractals(normalized.bars)
@@ -16,7 +16,7 @@ def analyze_klines(klines: Sequence[Kline]) -> dict:
     sources = sorted({item.source for item in raw})
     return {
         "schema_version": "chan-analysis-v1",
-        "algorithm_specs": {"klines": "KLINE-V1", "fractals": "FRACTAL-V1", "pens": "PEN-V1"},
+        "algorithm_specs": {"klines": "KLINE-V1", "fractals": "FRACTAL-V1", "pens": "PEN-V2"},
         "metadata": {
             "symbol": raw[0].symbol if raw else None,
             "timeframe": raw[0].timeframe if raw else None,

@@ -86,7 +86,7 @@ def _pair_error(start: tuple[int, Fractal], end: tuple[int, Fractal]) -> str | N
 
 
 def analyze_pens(fractals: Sequence[Fractal]) -> tuple[tuple[Pen, ...], list[dict]]:
-    """Build PEN-V1 and return an event-by-event explanation for every input fractal.
+    """Build PEN-V2 and return an event-by-event explanation for every input fractal.
 
     Trace entries are events, not mutually exclusive final labels: one fractal can
     first become pending and later be resolved or superseded by the state machine.
@@ -159,17 +159,24 @@ def analyze_pens(fractals: Sequence[Fractal]) -> tuple[tuple[Pen, ...], list[dic
                 emit(candidate[0], "not_used", "same_kind_without_pending_reversal",
                      anchor_fractal_index=anchor[0], center_gap=gap)
                 continue
-            if _more_extreme(candidate[1], anchor[1]):
+            previous_pen = pens[-1]
+            if _more_extreme(candidate[1], anchor[1]) and previous_pen.status is PenStatus.PROVISIONAL:
                 old_anchor = anchor
                 anchor = candidate
-                previous_pen = pens[-1]
-                previous_start = (previous_pen.start_fractal_index, source[previous_pen.start_fractal_index])
+                previous_start = (
+                    previous_pen.start_fractal_index,
+                    source[previous_pen.start_fractal_index],
+                )
                 pens[-1] = _make_pen(previous_start, anchor)
-                emit(candidate[0], "replaced_anchor", "more_extreme_same_kind_after_pending",
+                emit(candidate[0], "replaced_anchor", "more_extreme_same_kind_after_pending_provisional_pen",
                      replaced_fractal_index=old_anchor[0], pending_fractal_index=pending[0],
-                     center_gap=gap)
+                     center_gap=gap, previous_pen_status=previous_pen.status.value)
                 emit(old_anchor[0], "anchor_replaced", "superseded_by_more_extreme_candidate",
                      replacement_fractal_index=candidate[0])
+            elif _more_extreme(candidate[1], anchor[1]) and previous_pen.status is PenStatus.CONFIRMED:
+                emit(candidate[0], "anchor_frozen", "confirmed_pen_endpoint_cannot_be_replaced",
+                     anchor_fractal_index=anchor[0], pending_fractal_index=pending[0],
+                     center_gap=gap)
             else:
                 emit(candidate[0], "kept_anchor", "not_more_extreme_than_active_anchor",
                      anchor_fractal_index=anchor[0], pending_fractal_index=pending[0],

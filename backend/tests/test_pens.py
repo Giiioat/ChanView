@@ -137,7 +137,7 @@ def test_adjacent_pens_share_endpoint_and_alternate_direction():
 def test_short_reversal_is_pending_and_more_extreme_same_kind_revises_shared_endpoint():
     result = build_pens([
         fractal(2, FractalKind.BOTTOM, 12, 8),   # A: initial bottom
-        fractal(6, FractalKind.TOP, 20, 14),     # B: initial UP endpoint
+        fractal(6, FractalKind.TOP, 20, 14, status=FractalStatus.PROVISIONAL),  # B: provisional UP endpoint
         fractal(9, FractalKind.BOTTOM, 11, 7),   # C: gap 3, pending
         fractal(11, FractalKind.TOP, 23, 16),    # D: higher top replaces B
         fractal(15, FractalKind.BOTTOM, 10, 6),  # E: valid DOWN endpoint
@@ -256,7 +256,7 @@ def test_all_emitted_pens_form_one_continuous_alternating_chain():
 def test_short_reversal_can_replace_down_pen_bottom_endpoint():
     result = build_pens([
         fractal(2, FractalKind.TOP, 20, 14),       # initial DOWN start
-        fractal(6, FractalKind.BOTTOM, 12, 8),     # initial DOWN endpoint
+        fractal(6, FractalKind.BOTTOM, 12, 8, status=FractalStatus.PROVISIONAL),  # provisional DOWN endpoint
         fractal(9, FractalKind.TOP, 22, 15),       # short pending reversal
         fractal(11, FractalKind.BOTTOM, 11, 6),    # lower low replaces endpoint
         fractal(15, FractalKind.TOP, 25, 18),      # valid UP endpoint
@@ -272,3 +272,51 @@ def test_short_reversal_can_replace_down_pen_bottom_endpoint():
     assert up.start_fractal_index == down.end_fractal_index
     assert up.start_center_index == 11
     assert up.end_center_index == 15
+
+
+def test_confirmed_pen_endpoint_is_frozen_after_pending_reversal():
+    result = build_pens([
+        fractal(2, FractalKind.BOTTOM, 12, 8),
+        fractal(6, FractalKind.TOP, 20, 14),
+        fractal(9, FractalKind.BOTTOM, 11, 7),
+        fractal(11, FractalKind.TOP, 23, 16),
+        fractal(15, FractalKind.BOTTOM, 10, 6),
+    ])
+    assert len(result) == 2
+    up, down = result
+    assert up.status is PenStatus.CONFIRMED
+    assert up.end_center_index == 6
+    assert up.end_price == Decimal("20")
+    assert down.start_center_index == 6
+    assert down.end_center_index == 15
+
+
+def test_provisional_pen_endpoint_can_be_replaced_after_pending_reversal():
+    result = build_pens([
+        fractal(2, FractalKind.BOTTOM, 12, 8),
+        fractal(6, FractalKind.TOP, 20, 14, status=FractalStatus.PROVISIONAL),
+        fractal(9, FractalKind.BOTTOM, 11, 7),
+        fractal(11, FractalKind.TOP, 23, 16),
+        fractal(15, FractalKind.BOTTOM, 10, 6),
+    ])
+    assert len(result) == 2
+    up, down = result
+    assert up.end_center_index == 11
+    assert up.end_price == Decimal("23")
+    assert up.status is PenStatus.CONFIRMED
+    assert down.start_center_index == 11
+
+
+def test_confirmed_anchor_freeze_is_visible_in_trace():
+    from app.chan.pens import analyze_pens
+    pens, trace = analyze_pens([
+        fractal(2, FractalKind.BOTTOM, 12, 8),
+        fractal(6, FractalKind.TOP, 20, 14),
+        fractal(9, FractalKind.BOTTOM, 11, 7),
+        fractal(11, FractalKind.TOP, 23, 16),
+    ])
+    assert pens[0].end_center_index == 6
+    frozen = [event for event in trace if event["action"] == "anchor_frozen"]
+    assert len(frozen) == 1
+    assert frozen[0]["fractal_index"] == 3
+    assert frozen[0]["anchor_fractal_index"] == 1
