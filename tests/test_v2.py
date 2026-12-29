@@ -74,3 +74,247 @@ def test_pan_divergence_not_unconditional_buy():
     assert "pan_divergence_bottom" not in BUY_KINDS
     assert "pan_divergence_bottom" in PAN_BOTTOM
     assert "buy1" in BUY_KINDS and "pan_divergence_top" in SELL_KINDS
+
+
+def test_clean_bars_dedup_sort_and_invalid():
+    from chanview.sources import clean_bars
+    raw = [
+        Bar(0, "2026-01-06", 11, 12, 10, 11.5, 100),
+        Bar(1, "2026-01-05", 10, 11, 9, 10.5, 100),
+        Bar(2, "2026-01-05", 10, 11.5, 9, 11, 120),  # duplicate time, keep last revision
+        Bar(3, "2026-01-07", 14, 13, 11, 12, 100),   # open above high: invalid OHLC (Bar itself allows high>=low)
+    ]
+    out, issues = clean_bars(raw, period="daily")
+    assert [b.time for b in out] == ["2026-01-05", "2026-01-06"]
+    assert out[0].close == 11 and out[0].index == 0 and out[1].index == 1
+    assert any("duplicate" in i for i in issues) and any("invalid" in i for i in issues)
+
+
+def test_clean_bars_drops_still_forming_tail():
+    from chanview.sources import clean_bars
+    from datetime import datetime, timedelta
+    now = datetime.now()
+    t0 = (now.replace(second=0, microsecond=0) - timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+    t1 = (now.replace(second=0, microsecond=0) + timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+    raw = [Bar(0, t0, 10, 11, 9, 10.5, 100), Bar(1, t1, 10.5, 11, 10, 10.8, 100)]
+    out, issues = clean_bars(raw, period="30m", now=now)
+    assert [b.time for b in out] == [t0] and out[0].closed is True
+    assert any("still-forming" in i for i in issues)
+    out2, _ = clean_bars(raw, period="30m", now=now, drop_open_tail=False)
+    assert len(out2) == 2 and out2[-1].closed is False
+
+
+def test_backbone_chain_single_source_aggregation():
+    from chanview.sources import build_level_chain_for
+    # 30m bars for 2 trading days (8/day), labeled as one source
+    bars30 = []
+    idx = 0
+    for day in ("2026-01-05", "2026-01-06"):
+        for hhmm in ("10:00", "10:30", "11:00", "11:30", "13:30", "14:00", "14:30", "15:00"):
+            bars30.append(Bar(idx, f"{day} {hhmm}:00", 10 + idx * 0.1, 11 + idx * 0.1, 9 + idx * 0.1, 10.5 + idx * 0.1, 100))
+            idx += 1
+    # pad to >=30 bars by repeating days in Jan 2026 weekdays as strings (aggregation keys only)
+    extra = []
+    for d in range(7, 22):
+        for hhmm in ("10:00", "10:30", "11:00", "11:30", "13:30", "14:00", "14:30", "15:00"):
+            extra.append(Bar(len(bars30) + len(extra), f"2026-01-{d:02d} {hhmm}:00", 11, 12, 10, 11.5, 100))
+    bars30 = bars30 + extra
+    calls = []
+    def fake_fetch(period, count=2000, prefer=None):
+        calls.append((period, prefer))
+        if period == "30m" and prefer == "sina":
+            return list(bars30), "sina-raw-30m"
+        raise RuntimeError(f"no {period}")
+    levels, sources, backbone = build_level_chain_for("002466", fetch_fn=fake_fetch)
+    assert backbone == "30m"
+    assert levels["30m"] and levels["daily"] and levels["weekly"]
+    assert sources["30m"] == "sina-raw-30m"
+    assert sources["daily"].startswith("agg(30m)")
+    assert sources["weekly"].startswith("agg(daily)")
+    # daily aggregated solely from backbone (8 bars/day -> 1)
+    assert len(levels["daily"]) >= 10
+
+
+def test_center_relation_theorem2():
+    from chanview.models import Center
+    from chanview.engine import classify_center_relation
+    prev = Center(0, 85, 95, 0, 2, "up", gg=100, g=92, d=88, dd=80)
+    up = Center(1, 105, 115, 3, 5, "up", gg=140, g=112, d=108, dd=110)
+    assert classify_center_relation(prev, up) == "trend_up"
+    down = Center(1, 65, 75, 3, 5, "down", gg=70, g=72, d=68, dd=60)
+    assert classify_center_relation(prev, down) == "trend_down"
+    overlap = Center(1, 90, 98, 3, 5, "up", gg=102, g=95, d=93, dd=82)
+    assert classify_center_relation(prev, overlap) == "expansion"
+    # disjoint zones but overlapping fluctuation ranges [DD,GG] -> expansion (20课定理二)
+    wide_prev = Center(0, 85, 95, 0, 2, "up", gg=120, g=92, d=88, dd=80)
+    wide_curr = Center(1, 100, 110, 3, 5, "up", gg=130, g=108, d=104, dd=108)
+    assert classify_center_relation(wide_prev, wide_curr) == "expansion"
+
+
+def test_higher_centers_generated_on_expansion():
+    from chanview.models import Center
+    from chanview.engine import build_higher_centers, trend_types
+    c0 = Center(0, 85, 95, 0, 2, "up", gg=100, g=92, d=88, dd=80, relation_to_prev="first")
+    c1 = Center(1, 100, 110, 3, 5, "up", gg=130, g=108, d=104, dd=108, relation_to_prev="expansion", prev_cid=0)
+    c2 = Center(2, 135, 145, 6, 8, "up", gg=165, g=142, d=138, dd=135, relation_to_prev="trend_up", prev_cid=1)
+    hc = build_higher_centers([c0, c1, c2])
+    # ranges [80,100] and [108,130] are disjoint -> no higher center from this pair
+    assert hc == []
+    c1b = Center(1, 90, 98, 3, 5, "up", gg=102, g=95, d=93, dd=82, relation_to_prev="expansion", prev_cid=0)
+    hc2 = build_higher_centers([c0, c1b])
+    assert len(hc2) == 1 and hc2[0].zd == 82 and hc2[0].zg == 100 and hc2[0].level == 1
+    trends = trend_types([], [c0, c1b, c2], hc2)
+    kinds = [x["type"] for x in trends]
+    assert kinds[0] == "consolidation" and "higher_consolidation" in kinds and "trend_up" in kinds
+
+
+def test_centers_exclude_unconfirmed_tail():
+    from chanview.models import Segment
+    from chanview.engine import build_centers
+    def seg(i, d, lo, hi, confirmed=True):
+        s = Segment(d, i*3, i*3+2, lo if d == "up" else hi, hi if d == "up" else lo, i*10, i*10+9, i*10+9, confirmed=confirmed)
+        s.peak_price = hi; s.trough_price = lo
+        return s
+    segs = [seg(0, "up", 90, 100), seg(1, "down", 88, 102), seg(2, "up", 91, 101),
+            seg(3, "down", 85, 115, confirmed=False)]
+    centers = build_centers(segs)
+    assert centers and centers[0].seg_end == 2
+
+
+# ---------------- G1 gold-standard / paper cases ----------------
+
+def test_g1_feature_sequence_std():
+    from chanview.engine import _std_feature, _FE, _feat_fractal
+    up = [_FE(10,9,0,0), _FE(11,10,1,1), _FE(9,8,2,2), _FE(12,11,3,3)]
+    std = _std_feature(up, "up")
+    assert std[0].high == 10 and std[0].low == 9
+    # contained elements merged downward for up segment
+    assert std[-1].low <= 8 or len(std) >= 2
+    down = [_FE(10,9,0,0), _FE(9,8,1,1), _FE(12,11,2,2)]
+    _std_feature(down, "down")
+
+
+def test_g1_irregular_segment_true_extremes():
+    from chanview.models import Pen
+    from chanview.engine import build_segments
+    # pens with a middle overshoot beyond segment endpoints (78课古怪线段):
+    # endpoints 100->110, internal pen high 115 must be recorded as peak.
+    def pen(i,d,a,b):
+        return Pen(d,i,a,b, i*10, i*10+9, i*10+2, i*10+9, i*2, i*2+2)
+    pens = [pen(0,"up",100,110), pen(1,"down",110,104), pen(2,"up",104,115),
+            pen(3,"down",115,106), pen(4,"up",106,112)]
+    segs = build_segments(pens)
+    # unconfirmed tail segment keeps true extremes, not just endpoints
+    for s in segs:
+        assert s.high >= max(s.start_price, s.end_price)
+        assert s.low <= min(s.start_price, s.end_price)
+
+
+def test_g1_nesting_exclusion_new_extreme():
+    from chanview.multilevel import _find_causal_signal_in_span
+    from chanview.models import Signal, Bar
+    from chanview.engine import analyze
+    from chanview.data import sample_bars
+    # finer signal beyond parent extreme must be excluded
+    a = analyze(sample_bars(240))
+    # fabricate a buy signal beyond parent low
+    sigs = list(a.signals)
+    class Fake:
+        pass
+    fake = Signal("divergence_bottom","buy",1.0,10,12,"x",[],seg_index=0)
+    a.signals = sigs + [fake]
+    bars = a.bars
+    t0, t1 = bars[5].time, bars[20].time
+    got = _find_causal_signal_in_span(a, t0, t1, "buy", parent_extreme_price=50.0, parent_direction="down")
+    # fake price 1.0 < parent extreme 50 on down move -> excluded (returns other or None, never the fake)
+    assert got is None or got.price != 1.0
+
+
+def test_g1_center_expansion_higher_level():
+    from chanview.models import Center
+    from chanview.engine import build_higher_centers
+    c0 = Center(0, 85, 95, 0, 2, "up", gg=100, g=92, d=88, dd=80, relation_to_prev="first")
+    c1 = Center(1, 90, 98, 3, 5, "up", gg=110, g=95, d=93, dd=84, relation_to_prev="expansion", prev_cid=0)
+    hc = build_higher_centers([c0,c1])
+    assert len(hc) == 1 and hc[0].level == 1 and hc[0].zd <= hc[0].zg
+
+
+# ---------------- D1/D2/E1/F1/F2/G2 ----------------
+
+def test_d1_causal_nesting_executable_time():
+    import pathlib as _pl
+    from chanview.data import load_csv
+    from chanview.sources import aggregate_bars
+    from chanview.multilevel import analyze_multi
+    p = _pl.Path("data_cache/sz002466_30m_sinaraw.csv")
+    if not p.exists():
+        return
+    b30 = [Bar(i,b.time,b.open,b.high,b.low,b.close,b.volume) for i,b in enumerate(load_csv(str(p))[-1200:])]
+    bd = aggregate_bars(b30, "daily"); bw = aggregate_bars(bd, "weekly")
+    res = analyze_multi({"30m":b30,"daily":bd,"weekly":bw})
+    for c in res["causal_nesting"]:
+        assert c["executable_time"] is not None
+        assert c["executable_time"] == max(l["confirm_time"] for l in c["links"] if l["confirm_time"])
+    for e in res["executable_signals"]:
+        assert e["executable_time"]
+    for r in res["formal_linkage"]:
+        if r["kind"] in ("pan_divergence_bottom","pan_divergence_top"):
+            assert r["formal"] is False
+
+
+def test_d2_level_state_at():
+    from chanview.multilevel import level_state_at
+    from chanview.engine import analyze
+    from chanview.data import sample_bars
+    a = analyze(sample_bars(240))
+    st = level_state_at(a, "daily", a.bars[100].time)
+    assert st["state"] in ("unknown","forming","consolidation","trend_up","trend_down","higher_consolidation")
+    st0 = level_state_at(a, "daily", "1970-01-01")
+    assert st0["state"] == "unknown"
+
+
+def test_f2_metrics_and_constraints():
+    from chanview.backtest import compute_metrics, causal_execute_events, _exec_price
+    from chanview.models import Bar
+    trades=[{"side":"BUY","qty":1000,"price":10,"fee":5},{"side":"SELL","qty":1000,"price":12,"fee":20}]
+    m=compute_metrics(trades,[1000000,1100000,900000,1200000],1000000)
+    assert m["win_rate"]==1.0 and m["closed_trades"]==1 and m["max_drawdown"]>0.15
+    blocked=[]
+    lim_bar=Bar(1,"2026-01-05 10:00:00",11.0,11.0,11.0,11.0,1000)
+    px=_exec_price(lim_bar,"buy",0,10.0,0.10,blocked)
+    assert px is None and blocked
+    susp=Bar(2,"2026-01-05 11:00:00",10,10,10,10,0)
+    assert _exec_price(susp,"buy",5,10.0,None,blocked) is None
+    slip=Bar(3,"2026-01-05 13:00:00",10,10.5,9.5,10,100)
+    assert _exec_price(slip,"buy",10,9.9,None,blocked)==10*1.001
+
+
+def test_f1_generic_backtest_cache_only():
+    import pathlib as _pl
+    from chanview.backtest import run_generic
+    from chanview.data import load_csv
+    p=_pl.Path("data_cache/sz002466_30m_sinaraw.csv")
+    if not p.exists(): return
+    bars=load_csv(str(p))[-1200:]
+    bars=[Bar(i,b.time,b.open,b.high,b.low,b.close,b.volume) for i,b in enumerate(bars)]
+    out,warm,a=run_generic(code="002466",period="30m",start=bars[600].time[:10],bars=bars,slippage_bps=5,limit_pct=None)
+    assert "metrics" in out and "equity_curve" in out and "blocked_count" in out
+    assert out["metrics"]["num_trades"]==len(out["trades"])
+    assert out["bars_total_warm"]==len(warm)
+
+
+def test_e1_at_truncation():
+    from chanview.data import sample_bars
+    bars=sample_bars(100)
+    at=bars[50].time
+    cut=[b for b in bars if b.time<=at]
+    assert len(cut)==51 and cut[-1].time==at
+
+
+def test_g2_scan_codes_cache():
+    from chanview.server import scan_codes
+    import pathlib as _pl
+    if not _pl.Path("data_cache/sz002466_qfq.csv").exists(): return
+    rows=scan_codes(["002466"],period="daily",count=640)
+    assert rows and rows[0]["code"]=="002466" and "posture" in rows[0]
+

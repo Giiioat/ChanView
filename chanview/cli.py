@@ -18,7 +18,9 @@ def _report(a, bars, source="", title=""):
         lines.append(f"  #{i} {'向上' if s.direction=='up' else '向下'} 笔{s.pen_start}-{s.pen_end} 区间[{s.low:.2f},{s.high:.2f}] {bars[s.start_chart_idx].time}~{bars[s.end_chart_idx].time} {'已确认' if s.confirmed else '未完成(尾部)'}")
     lines.append("\n中枢:")
     for c in a.centers:
-        lines.append(f"  #{c.cid} [{c.zd:.2f},{c.zg:.2f}] 线段{c.seg_start}-{c.seg_end} 方向{c.form_direction}")
+        lines.append(f"  #{c.cid} [{c.zd:.2f},{c.zg:.2f}] 线段{c.seg_start}-{c.seg_end} 方向{c.form_direction} 关系={c.relation_to_prev} GG={c.gg:.2f} DD={c.dd:.2f}")
+    for h in getattr(a, "higher_centers", []):
+        lines.append(f"  高级别中枢H{h.cid} [{h.zd:.2f},{h.zg:.2f}] 线段{h.seg_start}-{h.seg_end} (级别扩展)")
     lines.append("\n走势类型:")
     for t in a.trends: lines.append(f"  {t}")
     lines.append("\n背驰/买卖点(最近):")
@@ -34,6 +36,8 @@ def main(argv=None):
     pf=sub.add_parser("fetch"); pf.add_argument("code"); pf.add_argument("--count",type=int,default=640); pf.add_argument("--source",default=None)
     pe=sub.add_parser("sample"); pe.add_argument("--n",type=int,default=240); pe.add_argument("--json",action="store_true")
     ps=sub.add_parser("serve"); ps.add_argument("--host",default="127.0.0.1"); ps.add_argument("--port",type=int,default=8765)
+    pscan=sub.add_parser("scan"); pscan.add_argument("codes"); pscan.add_argument("--period",default="daily"); pscan.add_argument("--count",type=int,default=640)
+    pbt=sub.add_parser("backtest"); pbt.add_argument("code",nargs="?",default="002466"); pbt.add_argument("--period",default="30m"); pbt.add_argument("--start",default="2026-01-01"); pbt.add_argument("--cash0",type=float,default=1000000); pbt.add_argument("--slippage-bps",type=float,default=0); pbt.add_argument("--limit-pct",type=float,default=None); pbt.add_argument("--out",default="results/backtest_generic.json")
     args=ap.parse_args(argv)
     if args.cmd=="analyze":
         from .data import load_csv
@@ -52,6 +56,14 @@ def main(argv=None):
         bars=sample_bars(args.n); a=_analyze_bars(bars)
         if args.json: print(json.dumps(_to_json(a,bars,"sample"),ensure_ascii=False,indent=2))
         else: print(_report(a,bars,title="合成样本(非真实行情)"))
+    elif args.cmd=="scan":
+        from .server import scan_codes
+        rows=scan_codes(args.codes.split(","),period=args.period,count=args.count)
+        print(json.dumps(rows,ensure_ascii=False,indent=2))
+    elif args.cmd=="backtest":
+        from .backtest import run_and_save
+        out=run_and_save(path=args.out,code=args.code,period=args.period,start=args.start,cash0=args.cash0,slippage_bps=args.slippage_bps,limit_pct=args.limit_pct)
+        print(f"code={out['code']} level={out['level']} return={out['return']*100:.2f}% trades={len(out['trades'])} metrics={out.get('metrics')} blocked={out.get('blocked_count')} -> {args.out}")
     elif args.cmd=="serve":
         from .server import serve
         serve(args.host,args.port)
@@ -62,12 +74,13 @@ def _to_json(a,bars,source):
       "time_range":[bars[0].time,bars[-1].time],
       "counts":{"norm":len(a.norm),"fractals":len(a.fractals),"pens":len(a.pens),"segments":len(a.segments),"centers":len(a.centers),"signals":len(a.signals)},
       "issues":a.issues,
-      "bars_data":[{"i":b.index,"time":b.time,"open":b.open,"high":b.high,"low":b.low,"close":b.close,"volume":b.volume} for b in bars],
+      "bars_data":[{"i":b.index,"time":b.time,"open":b.open,"high":b.high,"low":b.low,"close":b.close,"volume":b.volume,"closed":getattr(b,"closed",True)} for b in bars],
       "norm":[{"high":n.high,"low":n.low,"start":n.start_idx,"end":n.end_idx} for n in a.norm],
       "fractals":[{"kind":f.kind,"price":f.price,"chart_idx":f.chart_idx,"confirm_idx":f.confirm_idx} for f in a.fractals],
       "pens":[{"direction":p.direction,"start_price":p.start_price,"end_price":p.end_price,"start_chart_idx":p.start_chart_idx,"end_chart_idx":p.end_chart_idx,"start_confirm_idx":p.start_confirm_idx,"end_confirm_idx":p.end_confirm_idx} for p in a.pens],
       "segments":[{"direction":s.direction,"pen_start":s.pen_start,"pen_end":s.pen_end,"start_price":s.start_price,"end_price":s.end_price,"peak_price":s.peak_price,"trough_price":s.trough_price,"start_chart_idx":s.start_chart_idx,"end_chart_idx":s.end_chart_idx,"confirm_idx":s.confirm_idx,"confirmed":s.confirmed} for s in a.segments],
-      "centers":[{"cid":c.cid,"zd":c.zd,"zg":c.zg,"seg_start":c.seg_start,"seg_end":c.seg_end,"form_direction":c.form_direction,"gg":c.gg,"g":c.g,"d":c.d,"dd":c.dd} for c in a.centers],
+      "centers":[{"cid":c.cid,"zd":c.zd,"zg":c.zg,"seg_start":c.seg_start,"seg_end":c.seg_end,"form_direction":c.form_direction,"gg":c.gg,"g":c.g,"d":c.d,"dd":c.dd,"level":c.level,"relation_to_prev":c.relation_to_prev,"prev_cid":c.prev_cid} for c in a.centers],
+      "higher_centers":[{"cid":h.cid,"zd":h.zd,"zg":h.zg,"seg_start":h.seg_start,"seg_end":h.seg_end,"gg":h.gg,"g":h.g,"d":h.d,"dd":h.dd,"level":h.level,"prev_cid":h.prev_cid} for h in getattr(a,"higher_centers",[])],
       "trends":a.trends,
       "signals":[{"kind":s.kind,"side":s.side,"price":s.price,"chart_idx":s.chart_idx,"confirm_idx":s.confirm_idx,"title":s.title,"evidence":s.evidence} for s in a.signals]}
 

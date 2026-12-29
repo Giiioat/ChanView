@@ -5,6 +5,8 @@
 from __future__ import annotations
 import json, re, time, urllib.request, urllib.error
 from pathlib import Path
+from dataclasses import replace as _replace
+from datetime import datetime, timedelta
 from .models import Bar
 
 UA=("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -119,7 +121,9 @@ def fetch_period(code,period="daily",count=640,prefer=None):
     for name,fn in order:
         try:
             bars,src=fn(code,count=count)
-            if bars: return bars,src
+            if bars:
+                bars,_issues=clean_bars(bars,period=period)
+                if bars: return bars,src
         except Exception as e: errs.append(f"{name}: {e}")
     raise SourceError(f"周期 {period} 全部数据源失败: "+" | ".join(errs))
 
@@ -182,8 +186,120 @@ def aggregate_bars(bars, period):
     out=[]
     for g in groups:
         t=g[0].time[:10] if period=="daily" else g[-1].time
-        out.append(Bar(len(out),t,g[0].open,max(x.high for x in g),min(x.low for x in g),g[-1].close,sum(x.volume for x in g)))
+        out.append(Bar(len(out),t,g[0].open,max(x.high for x in g),min(x.low for x in g),g[-1].close,sum(x.volume for x in g),all(x.closed for x in g)))
     return out
+
+
+def _parse_bar_moment(text, period=None):
+    """Bar end moment. Intraday timestamps are already the bar end;
+    date-only daily ends 15:00 that day; weekly ends Friday 15:00."""
+    s = str(text)
+    try:
+        if len(s) >= 16 and s[10] == " ":
+            fmt = "%Y-%m-%d %H:%M:%S" if len(s) >= 19 else "%Y-%m-%d %H:%M"
+            return datetime.strptime(s[:19] if len(s) >= 19 else s, fmt)
+        d = datetime.strptime(s[:10], "%Y-%m-%d").date()
+    except Exception:
+        return None
+    if period == "weekly":
+        d = d + timedelta(days=(4 - d.weekday()))
+    return datetime(d.year, d.month, d.day, 15, 0)
+
+def bar_is_closed(bar, period=None, now=None):
+    end = _parse_bar_moment(bar.time, period)
+    if end is None:
+        return True
+    return end <= (now or datetime.now())
+
+def mark_closed(bars, period=None, now=None):
+    return [_replace(b, closed=bar_is_closed(b, period, now)) for b in bars]
+
+def clean_bars(bars, period=None, now=None, drop_open_tail=True):
+    """Spec 11.4/11.3: sort by time, dedup by timestamp (keep last revision),
+    drop non-finite / non-positive / inconsistent OHLC rows, reindex.
+    Marks still-forming tail bars closed=False and (by default) drops the
+    contiguous unclosed tail so it never confirms structure.
+    Returns (bars, issues list)."""
+    import math as _math
+    issues = []
+    by_time = {}
+    order = []
+    for b in bars:
+        if b.time not in by_time:
+            order.append(b.time)
+        by_time[b.time] = b
+    if len(by_time) < len(bars):
+        issues.append(f"duplicate timestamps removed: {len(bars)-len(by_time)}")
+    cleaned = []
+    for ts in sorted(by_time):
+        b = by_time[ts]
+        vals = (b.open, b.high, b.low, b.close)
+        if not all(_math.isfinite(v) for v in vals):
+            issues.append(f"dropped non-finite bar {ts}")
+            continue
+        if min(vals) <= 0 or b.high < b.low or b.high < max(b.open, b.close) or b.low > min(b.open, b.close):
+            issues.append(f"dropped invalid OHLC bar {ts}: {vals}")
+            continue
+        cleaned.append(b)
+    cleaned = mark_closed(cleaned, period, now)
+    realtime = 0
+    if drop_open_tail:
+        while cleaned and not cleaned[-1].closed:
+            cleaned.pop()
+            realtime += 1
+        if realtime:
+            issues.append(f"dropped {realtime} still-forming tail bar(s)")
+    out = [_replace(b, index=i) for i, b in enumerate(cleaned)]
+    return out, issues
+
+_BACKBONE_CANDIDATES = (("30m", "sina", 5000), ("30m", "eastmoney", 5000),
+                        ("5m", "sina", 5000), ("5m", "eastmoney", 5000),
+                        ("daily", "tencent", 2000), ("daily", "eastmoney", 2000))
+_LOCATOR_COUNT = {"1m": 2000, "5m": 5000}
+
+def build_level_chain_for(code, fetch_fn=None):
+    """Spec 11.1: ONE backbone series (single source/adjustment); coarser
+    levels are aggregated from it. Finer-than-backbone levels are fetched
+    separately as locator levels and labelled as such.
+    fetch_fn(period, count, prefer) -> (bars, src); injectable for tests.
+    Returns (bars_by_level, sources, backbone_period)."""
+    if fetch_fn is None:
+        fetch_fn = lambda period, count=2000, prefer=None: fetch_period(code, period=period, count=count, prefer=prefer)
+    backbone = None
+    for period, prefer, count in _BACKBONE_CANDIDATES:
+        try:
+            bars, src = fetch_fn(period, count=count, prefer=prefer)
+        except Exception:
+            continue
+        bars, _issues = clean_bars(bars, period=period)
+        if len(bars) >= 30:
+            backbone = (period, bars, src)
+            break
+    if backbone is None:
+        raise SourceError("无可用骨干序列: 30m/5m/daily 全部数据源失败")
+    bperiod, bbars, bsrc = backbone
+    levels = {bperiod: bbars}
+    sources = {bperiod: bsrc}
+    idx = PERIODS.index(bperiod)
+    prev = bperiod
+    for lv in PERIODS[idx+1:]:
+        agg = aggregate_bars(levels[prev], lv)
+        agg, _i = clean_bars(agg, period=lv)
+        if agg:
+            levels[lv] = agg
+            sources[lv] = f"agg({prev})@{bsrc}"
+            prev = lv
+    for lv in PERIODS[:idx]:
+        try:
+            bars, src = fetch_fn(lv, count=_LOCATOR_COUNT.get(lv, 2000), prefer=None)
+        except Exception:
+            continue
+        bars, _issues = clean_bars(bars, period=lv)
+        if bars:
+            levels[lv] = bars
+            sources[lv] = f"{src} (定位级)"
+    return levels, sources, bperiod
+
 
 def fetch_quote_name(code):
     """名称+现价: 复用 giao.stock_info, 不可用时返回空."""

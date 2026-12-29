@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+data_cache/
+results/
+backtest_002466_30m_2026.json
+*.egg-info/
+.pytest_cache/

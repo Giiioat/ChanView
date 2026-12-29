@@ -51,6 +51,49 @@ def load_adjusted_30m(raw30="data_cache/sz002466_30m_sinaraw.csv",
                        round(b.low*f,4), round(b.close*f,4), b.volume))
     return adj
 
+def compute_metrics(trades, equity_values, cash0=1_000_000.0):
+    """F2 metrics: max drawdown from equity curve, round-trip win rate."""
+    peak = cash0; max_dd = 0.0
+    for v in equity_values:
+        peak = max(peak, v)
+        if peak > 0:
+            max_dd = max(max_dd, (peak - v) / peak)
+    closed = 0; wins = 0; entry = None
+    for tr in trades:
+        if tr["side"] == "BUY":
+            entry = tr
+        elif tr["side"] == "SELL" and entry is not None:
+            closed += 1
+            proceeds = tr["qty"] * tr["price"] - tr.get("fee", 0)
+            cost = entry["qty"] * entry["price"] + entry.get("fee", 0)
+            if proceeds > cost:
+                wins += 1
+            entry = None
+    return {"max_drawdown": max_dd, "closed_trades": closed, "wins": wins,
+            "win_rate": (wins / closed) if closed else None,
+            "num_trades": len(trades)}
+
+def _exec_price(bar, side, slippage_bps, ref_close, limit_pct, blocked):
+    """F2 execution constraints. Returns adverse-slipped price or None if
+    blocked (suspension / limit-locked). Appends reason to blocked list."""
+    px = bar.open
+    if getattr(bar, "volume", 0) == 0 and bar.open == bar.high == bar.low == bar.close:
+        blocked.append({"time": bar.time, "side": side, "reason": "suspended(no volume)"})
+        return None
+    if limit_pct is not None and ref_close:
+        if side == "buy":
+            lim = round(ref_close * (1 + limit_pct), 2)
+            if px >= lim - 1e-9:
+                blocked.append({"time": bar.time, "side": side, "reason": f"limit_up {lim}"})
+                return None
+        else:
+            lim = round(ref_close * (1 - limit_pct), 2)
+            if px <= lim + 1e-9:
+                blocked.append({"time": bar.time, "side": side, "reason": f"limit_down {lim}"})
+                return None
+    slip = slippage_bps / 10000.0 if slippage_bps else 0.0
+    return px * (1 + slip) if side == "buy" else px * (1 - slip)
+
 def causal_execute(bars, signals, start="2026-01-01", cash0=1_000_000.0):
     start_i = next(i for i, b in enumerate(bars) if b.time >= start)
     # dedupe by confirm bar: sell priority, then earliest kind alphabetically
@@ -165,24 +208,32 @@ def discover_causal_signals(bars, start_i):
                            "engine_confirm_idx":s.confirm_idx,"title":s.title,"evidence":s.evidence})
     return events
 
-def causal_execute_events(bars, events, start="2026-01-01", cash0=1_000_000.0):
-    start_i = next(i for i, b in enumerate(bars) if b.time >= start)
+def causal_execute_events(bars, events, start="2026-01-01", cash0=1_000_000.0,
+                          exec_bars=None, slippage_bps=0.0, limit_pct=None):
+    """Execute causal events at next bar open on exec_bars (point-in-time raw
+    prices; defaults to bars). F2: slippage_bps adverse slip, limit_pct
+    blocks limit-locked / suspended executions, equity curve + metrics."""
+    eb = exec_bars if exec_bars is not None else bars
+    start_i = next(i for i, b in enumerate(eb) if b.time >= start)
     by_disc={}
     for e in events: by_disc.setdefault(e["discovery_idx"],[]).append(e)
     cash, shares, buy_day = cash0, 0, None
-    trades=[]; pending=None
-    for i in range(start_i, len(bars)):
+    trades=[]; pending=None; blocked=[]; equity=[]
+    for i in range(start_i, len(eb)):
         if pending is not None:
-            ev, side = pending; px=bars[i].open; day=bars[i].time[:10]
-            if side=="buy" and shares==0:
-                qty=int(cash/px//100*100)
-                if qty>=100:
-                    fee=max(5.0,qty*px*0.00025); cash-=qty*px+fee; shares=qty; buy_day=day
-                    trades.append({"side":"BUY","exec_bar":i,"time":bars[i].time,"price":px,"qty":qty,"fee":round(fee,2),"signal":ev["kind"],"signal_bar":ev["chart_idx"],"confirm_bar":ev["discovery_idx"],"reason":ev["title"]})
-            elif side=="sell" and shares>0 and day!=buy_day:
-                fee=max(5.0,shares*px*0.00025)+shares*px*0.0005; cash+=shares*px-fee
-                trades.append({"side":"SELL","exec_bar":i,"time":bars[i].time,"price":px,"qty":shares,"fee":round(fee,2),"signal":ev["kind"],"signal_bar":ev["chart_idx"],"confirm_bar":ev["discovery_idx"],"reason":ev["title"]})
-                shares=0; buy_day=None
+            ev, side = pending; day=eb[i].time[:10]
+            ref = eb[i-1].close if i > 0 else None
+            px = _exec_price(eb[i], side, slippage_bps, ref, limit_pct, blocked)
+            if px is not None:
+                if side=="buy" and shares==0:
+                    qty=int(cash/px//100*100)
+                    if qty>=100:
+                        fee=max(5.0,qty*px*0.00025); cash-=qty*px+fee; shares=qty; buy_day=day
+                        trades.append({"side":"BUY","exec_bar":i,"time":eb[i].time,"price":px,"qty":qty,"fee":round(fee,2),"signal":ev["kind"],"signal_bar":ev["chart_idx"],"confirm_bar":ev["discovery_idx"],"reason":ev["title"]})
+                elif side=="sell" and shares>0 and day!=buy_day:
+                    fee=max(5.0,shares*px*0.00025)+shares*px*0.0005; cash+=shares*px-fee
+                    trades.append({"side":"SELL","exec_bar":i,"time":eb[i].time,"price":px,"qty":shares,"fee":round(fee,2),"signal":ev["kind"],"signal_bar":ev["chart_idx"],"confirm_bar":ev["discovery_idx"],"reason":ev["title"]})
+                    shares=0; buy_day=None
             pending=None
         if i in by_disc:
             cands=by_disc[i]; sells=[e for e in cands if e["cat"]=="sell"]; buys=[e for e in cands if e["cat"]=="buy"]
@@ -190,8 +241,125 @@ def causal_execute_events(bars, events, start="2026-01-01", cash0=1_000_000.0):
             if shares>0 and sells: pending=(sells[0],"sell")
             elif shares>0 and pans: pending=(pans[0],"sell")  # 10.3: exit/wait, not buy
             elif shares==0 and buys: pending=(buys[0],"buy")
-    final_value=cash+shares*bars[-1].close
-    return {"trades":trades,"final_cash":cash,"shares":shares,"final_value":final_value,"return":final_value/cash0-1,"start_i":start_i,"start_time":bars[start_i].time}
+        equity.append((i, eb[i].time, cash + shares * eb[i].close))
+    final_value=cash+shares*eb[-1].close
+    metrics = compute_metrics(trades, [v for _,_,v in equity], cash0)
+    return {"trades":trades,"final_cash":cash,"shares":shares,"final_value":final_value,"return":final_value/cash0-1,"start_i":start_i,"start_time":eb[start_i].time,
+            "equity_curve": equity, "metrics": metrics, "blocked": blocked, "blocked_count": len(blocked)}
+
+def discover_multilevel_signals(bars_by_level, start_time, profile="standard", **_kw):
+    """F1: causal multi-level events. Uses D1 executable nesting chains and
+    D2 formal linkage on prefix-truncated levels. Event discovery_idx is
+    expressed on the backbone (30m if present else coarsest available) bar
+    axis: first backbone bar at/after executable_time (execution next bar)."""
+    from .multilevel import analyze_multi
+    # Full-sample chains are NOT used directly for execution timing here:
+    # executable_time is when every link was knowable, so record that and
+    # let executor trade next backbone bar. Prefix audit in run_generic
+    # validates per-trade.
+    res = analyze_multi(bars_by_level)
+    backbone_lv = next((lv for lv in ("30m","5m","daily") if bars_by_level.get(lv)), list(bars_by_level)[-1])
+    bb = bars_by_level[backbone_lv]
+    def bb_idx_at_or_after(ts):
+        for i,b in enumerate(bb):
+            if b.time >= ts: return i
+        return len(bb)-1
+    events=[]
+    formal = {(r["level"],r["kind"],r["confirm_time"]) for r in res.get("formal_linkage",[]) if r.get("formal")}
+    for c in res.get("causal_nesting",[]):
+        if not c.get("executable"): continue
+        et=c["executable_time"]
+        cat = "sell" if c["side"]=="sell" else "buy"
+        events.append({"kind":c["links"][-1]["kind"],"side":c["side"],"cat":cat,"price":c["final_price"],
+                       "chart_idx":bb_idx_at_or_after(c["final_time"]),"chart_time":c["final_time"],
+                       "discovery_idx":bb_idx_at_or_after(et),"discovery_time":et,
+                       "engine_confirm_idx":bb_idx_at_or_after(et),"title":f"因果区间套 {c['start_level']}->{c['final_level']} depth={c['depth']}",
+                       "evidence":[f"executable_time={et}",f"formal_linkage见D2"]})
+    if profile in ("standard","formal_only"):
+        for r in res.get("formal_linkage",[]):
+            if not r.get("formal"):
+                continue
+            if r["kind"] in PAN_BOTTOM: continue
+            cat = "buy" if r["side"]=="buy" else "sell"
+            if r["kind"] not in BUY_KINDS and r["kind"] not in SELL_KINDS: continue
+            events.append({"kind":r["kind"],"side":r["side"],"cat":cat,"price":r["price"],
+                           "chart_idx":bb_idx_at_or_after(r["chart_time"]),"chart_time":r["chart_time"],
+                           "discovery_idx":bb_idx_at_or_after(r["confirm_time"]),"discovery_time":r["confirm_time"],
+                           "engine_confirm_idx":bb_idx_at_or_after(r["confirm_time"]),"title":f"D2正式联立 {r['level']}",
+                           "evidence":r.get("evidence",[])})
+    # dedupe by discovery+cat+kind keeping first
+    seen=set(); out=[]
+    for e in sorted(events,key=lambda x:(x["discovery_idx"],x["kind"])):
+        k=(e["discovery_idx"],e["cat"],e["kind"])
+        if k in seen: continue
+        seen.add(k); out.append(e)
+    return out, res
+
+def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=None, cash0=1_000_000.0,
+                buy_kinds=None, sell_kinds=None, slippage_bps=0.0, limit_pct=None, use_cache_only=False,
+                bars=None, exec_bars=None, multilevel=False, bars_by_level=None):
+    """F1/F2 generalized causal backtest for any code/period/profile.
+    Prices: analysis bars (qfq structure) drive discovery; exec_bars (raw
+    point-in-time) drive fills. If exec_bars omitted they equal bars except
+    002466/30m legacy adjusted path in run(). Multi-level profile trades
+    D1/D2 executable/formal signals only."""
+    global BUY_KINDS, SELL_KINDS
+    orig_buy, orig_sell = set(BUY_KINDS), set(SELL_KINDS)
+    if buy_kinds is not None: BUY_KINDS = set(buy_kinds)
+    if sell_kinds is not None: SELL_KINDS = set(sell_kinds)
+    try:
+        if bars is None:
+            from .sources import fetch_period, load_cached, clean_bars
+            try:
+                if use_cache_only: raise RuntimeError("cache only")
+                bars, src = fetch_period(code, period=period, count=5000)
+            except Exception:
+                bars, _i = clean_bars(load_cached(code, period=period), period=period); src="cache"
+        else:
+            src="provided"
+        if warmup_from:
+            _w=[b for b in bars if b.time[:10]>=warmup_from[:10]]
+            warm=[Bar(i,b.time,b.open,b.high,b.low,b.close,b.volume,getattr(b,"closed",True)) for i,b in enumerate(_w)]
+            if exec_bars is not None:
+                _e=[b for b in exec_bars if b.time[:10]>=warmup_from[:10]]
+                exec_bars=[Bar(i,b.time,b.open,b.high,b.low,b.close,b.volume,getattr(b,"closed",True)) for i,b in enumerate(_e)]
+        else:
+            warm=[Bar(i,b.time,b.open,b.high,b.low,b.close,b.volume,getattr(b,"closed",True)) for i,b in enumerate(bars)]
+        if exec_bars is None: exec_bars=warm
+        start_i=next(i for i,b in enumerate(warm) if b.time>=start)
+        if multilevel and bars_by_level:
+            events,res=discover_multilevel_signals(bars_by_level,start,warm)
+            # indices are on backbone axis; executor indexes exec_bars which caller keeps aligned to backbone
+            exec_res=causal_execute_events(exec_bars,events,start=start,cash0=cash0,slippage_bps=slippage_bps,limit_pct=limit_pct)
+            a=res["levels"].get("30m") or next(iter(res["levels"].values()))
+        else:
+            events=discover_causal_signals(warm,start_i)
+            exec_res=causal_execute_events(exec_bars,events,start=start,cash0=cash0,slippage_bps=slippage_bps,limit_pct=limit_pct)
+            a=analyze(warm)
+        audit=[]
+        for tr in exec_res["trades"]:
+            cb=tr["confirm_bar"]; pref=analyze(warm[:cb+1]) if cb < len(warm) else a
+            keys={(s.kind,s.chart_idx) for s in pref.signals}; charts={s.chart_idx for s in pref.signals}
+            audit.append({"confirm_bar":cb,"time":warm[min(cb,len(warm)-1)].time if warm else None,"signal":tr["signal"],"signal_bar":tr["signal_bar"],
+                          "exact_in_prefix":(tr["signal"],tr["signal_bar"]) in keys,"same_chart_in_prefix":tr["signal_bar"] in charts,"ok":tr["signal_bar"] in charts})
+        si=exec_res["start_i"]; bench=exec_bars[-1].close/exec_bars[si].open-1 if exec_bars else 0
+        out={"code":code,"level":period,"start":start,"warmup":warmup_from,"source":src,"multilevel":bool(multilevel),
+             "profile":{"buy_kinds":sorted(BUY_KINDS),"sell_kinds":sorted(SELL_KINDS),"slippage_bps":slippage_bps,"limit_pct":limit_pct},
+             "bars_total_warm":len(warm),"engine_full_summary_only":{"pens":len(a.pens),"segments":len(a.segments),"centers":len(a.centers),"signals_total_full":len(a.signals)},
+             "issues":a.issues,"trades":exec_res["trades"],"final_value":exec_res["final_value"],"final_cash":exec_res["final_cash"],
+             "open_shares":exec_res["shares"],"return":exec_res["return"],"bench_buyhold_return":bench,
+             "metrics":exec_res.get("metrics",{}),"blocked":exec_res.get("blocked",[]),"blocked_count":exec_res.get("blocked_count",0),
+             "equity_curve":[[i,t,round(v,2)] for i,t,v in exec_res.get("equity_curve",[])],
+             "prefix_audit":audit,"causal_events":events}
+        return out,warm,a
+    finally:
+        BUY_KINDS, SELL_KINDS = orig_buy, orig_sell
+
+def run_and_save(path="results/backtest_generic.json", **kw):
+    out,warm,a=run_generic(**kw)
+    Path(path).parent.mkdir(parents=True,exist_ok=True)
+    Path(path).write_text(json.dumps(out,ensure_ascii=False,indent=2),encoding="utf-8")
+    return out
 
 def run(code="002466", start="2026-01-01", warmup_from="2025-06-01", cash0=1_000_000.0):
     bars_all = load_adjusted_30m()
@@ -221,7 +389,7 @@ def run(code="002466", start="2026-01-01", warmup_from="2025-06-01", cash0=1_000
            "final_cash": res["final_cash"], "open_shares": res["shares"],
            "return": res["return"], "bench_buyhold_return": bench_ret,
            "bench_note": f"first {start} bar open {warm[si].open} -> last close {warm[-1].close} (no fees)",
-           "prefix_audit": audit,
+           "metrics": res.get("metrics",{}), "blocked": res.get("blocked",[]), "blocked_count": res.get("blocked_count",0), "prefix_audit": audit,
            "causal_events_2026": events}
     return out, warm, a
 

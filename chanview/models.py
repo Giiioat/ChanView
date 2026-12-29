@@ -11,6 +11,7 @@ class Bar:
     low: float
     close: float
     volume: float = 0.0
+    closed: bool = True   # False = still-forming (realtime) bar, excluded from structure confirmation (spec 11.3)
 
     def __post_init__(self):
         if self.high < self.low:
@@ -97,6 +98,9 @@ class Center:
     g: float = 0.0
     d: float = 0.0
     dd: float = 0.0
+    level: int = 0        # 0 = chart level; 1 = generated higher-level (expansion) center
+    relation_to_prev: str = ""  # first | trend_up | trend_down | expansion (thesis 20, theorem 2)
+    prev_cid: object = None     # cid of previous same-level center
 
     @property
     def interval(self): return (self.zd, self.zg)

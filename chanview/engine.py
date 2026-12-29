@@ -325,6 +325,10 @@ def build_centers(segs: list[Segment]) -> list[Center]:
     以线段为次级部件的本图级别中枢, chan108.v1."""
     centers: list[Center] = []
     n = len(segs)
+    # Spec 5.1: the three constituent sub-trends must be completed;
+    # the still-forming tail segment (confirmed=False) cannot form/extend a center.
+    while n > 0 and not segs[n-1].confirmed:
+        n -= 1
     cid = 0
     i = 0
     while i + 2 < n:
@@ -356,33 +360,84 @@ def build_centers(segs: list[Segment]) -> list[Center]:
             j += 1
         centers.append(ctr); cid += 1
         i = ctr.seg_end + 1
+    for k, c in enumerate(centers):
+        if k == 0:
+            c.relation_to_prev = "first"
+        else:
+            c.prev_cid = centers[k-1].cid
+            c.relation_to_prev = classify_center_relation(centers[k-1], c)
     return centers
 
+def classify_center_relation(prev: Center, curr: Center) -> str:
+    """中枢中心定理二 (20课): 比较相邻同级别中枢的 GG/DD/ZG/ZD.
+    后 GG < 前 DD -> 下跌趋势; 后 DD > 前 GG -> 上涨趋势;
+    中枢区间不重叠但波动区间 [DD,GG] 重叠 -> 级别扩展(更高级别中枢);
+    中枢区间直接重叠同样按扩展处理."""
+    if curr.gg and prev.dd and curr.gg < prev.dd:
+        return "trend_down"
+    if curr.dd and prev.gg and curr.dd > prev.gg:
+        return "trend_up"
+    zones_overlap = curr.zd <= prev.zg and curr.zg >= prev.zd
+    ranges_overlap = max(prev.dd, curr.dd) <= min(prev.gg, curr.gg)
+    if zones_overlap or ranges_overlap:
+        return "expansion"
+    # disjoint zones and disjoint ranges but neither strict condition above
+    # (degenerate/missing gg/dd) -> fall back to zone direction
+    return "trend_up" if curr.zd > prev.zg else "trend_down"
+
+def build_higher_centers(centers: list[Center]) -> list[Center]:
+    """级别扩展 (20课): 连续两个同级别中枢波动区间重叠时, 生成一个高一级中枢.
+    高级别中枢区间 = 两中枢波动区间 [DD,GG] 的重叠部分, 时间跨度覆盖两中枢."""
+    out: list[Center] = []
+    for prev, curr in zip(centers, centers[1:]):
+        if curr.relation_to_prev != "expansion":
+            continue
+        zd = max(prev.dd, curr.dd); zg = min(prev.gg, curr.gg)
+        if zd > zg:
+            continue
+        hc = Center(len(out), zd, zg, prev.seg_start, curr.seg_end, curr.form_direction,
+                    gg=max(prev.gg, curr.gg), g=min(prev.g or prev.zg, curr.g or curr.zg),
+                    d=max(prev.d or prev.zd, curr.d or curr.zd), dd=min(prev.dd, curr.dd),
+                    level=1, relation_to_prev="expansion", prev_cid=curr.cid)
+        out.append(hc)
+    return out
+
 # ---------------------------------------------------------------- trends
-def trend_types(segs: list[Segment], centers: list[Center]) -> list[dict]:
-    """走势类型: 单中枢=盘整, >=2同向不重叠中枢=趋势 (17/18课).
-    以中枢归属划分: 段落在中枢覆盖范围内归中枢; 中枢间的连接段
-    方向决定趋势方向. 返回时间顺序的类型列表."""
+def trend_types(segs: list[Segment], centers: list[Center], higher_centers: list[Center] = None) -> list[dict]:
+    """走势类型 (17/18/20课, B2 严格化): 按中枢序列与中心定理二分类划分.
+    - 单个中枢 = 盘整 (consolidation);
+    - 相邻中枢 trend_up/trend_down = 趋势 (连接段单独成项, 其后中枢再成盘整项);
+    - 相邻中枢 expansion = 高一级盘整 (higher_consolidation), 两中枢被高级别中枢吸收,
+      不再各自输出盘整项."""
     out: list[dict] = []
     if not centers:
         return out
+    higher_centers = higher_centers or []
+    pending_trend = None
     for idx, c in enumerate(centers):
         if idx == 0:
             out.append({"type": "consolidation", "center": c.cid,
-                        "seg_range": (c.seg_start, c.seg_end)})
+                        "seg_range": (c.seg_start, c.seg_end), "level": c.level})
             continue
         prev = centers[idx-1]
-        # segments between centers
-        direction = "up" if c.zd > prev.zg else ("down" if c.zg < prev.zd else "overlap")
-        if direction == "overlap":
+        rel = c.relation_to_prev or classify_center_relation(prev, c)
+        if rel in ("trend_up", "trend_down"):
+            direction = "up" if rel == "trend_up" else "down"
+            out.append({"type": "trend_" + direction, "centers": [prev.cid, c.cid],
+                        "relation": rel,
+                        "seg_range": (prev.seg_end + 1, c.seg_start)})
             out.append({"type": "consolidation", "center": c.cid,
-                        "seg_range": (c.seg_start, c.seg_end),
-                        "note": "与前中枢重叠→级别扩展候选"})
-            continue
-        out.append({"type": "trend_" + direction, "centers": [prev.cid, c.cid],
-                    "seg_range": (prev.seg_end + 1, c.seg_start)})
-        out.append({"type": "consolidation", "center": c.cid,
-                    "seg_range": (c.seg_start, c.seg_end)})
+                        "seg_range": (c.seg_start, c.seg_end), "level": c.level})
+        elif rel == "expansion":
+            hc_idx = next((h_i for h_i, h in enumerate(higher_centers)
+                           if h.seg_start == prev.seg_start and h.seg_end == c.seg_end), None)
+            out.append({"type": "higher_consolidation", "centers": [prev.cid, c.cid],
+                        "higher_center": hc_idx, "relation": rel,
+                        "seg_range": (prev.seg_start, c.seg_end), "level": 1})
+        else:
+            out.append({"type": "consolidation", "center": c.cid,
+                        "seg_range": (c.seg_start, c.seg_end), "level": c.level,
+                        "note": f"未知关系 {rel}"})
     return out
 
 # ---------------------------------------------------------------- validation
@@ -414,6 +469,7 @@ class Analysis:
     trends: list
     signals: list
     issues: list
+    higher_centers: list = field(default_factory=list)
     rules: str = RULES_VERSION
 
 def analyze(bars: list[Bar]) -> Analysis:
@@ -422,8 +478,9 @@ def analyze(bars: list[Bar]) -> Analysis:
     pens = build_pens(norm, fr)
     segs = build_segments(pens)
     centers = build_centers(segs)
-    trends = trend_types(segs, centers)
+    higher_centers = build_higher_centers(centers)
+    trends = trend_types(segs, centers, higher_centers)
     from .signals import build_signals
     signals = build_signals(bars, norm, pens, segs, centers)
     issues = validate(bars, norm, fr, pens, segs)
-    return Analysis(bars, norm, fr, pens, segs, centers, trends, signals, issues)
+    return Analysis(bars, norm, fr, pens, segs, centers, trends, signals, issues, higher_centers)

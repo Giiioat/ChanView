@@ -68,6 +68,193 @@ def _find_signal_in_span(analysis, start_time, end_time, side):
             return s
     return None
 
+def _find_causal_signal_in_span(analysis, start_time, end_time, side, parent_extreme_price, parent_direction):
+    """D1 exclusion (lessons 27/61): inside the parent C span, only the
+    same-side divergence that (a) is charted inside the span, (b) remains
+    the extreme of the span so far, and (c) does not break beyond the
+    parent segment extreme can continue the nesting. A finer segment that
+    makes a NEW extreme beyond the parent extreme before its own
+    divergence confirms invalidates (excludes) that candidate."""
+    bars = analysis.bars
+    cands = []
+    for s in analysis.signals:
+        if s.side != side:
+            continue
+        if not ("divergence" in s.kind or s.kind in ("buy1", "sell1")):
+            continue
+        tt = _time_of(bars, s.chart_idx)
+        if tt is None or not (start_time <= tt <= end_time):
+            continue
+        cands.append(s)
+    if not cands:
+        return None
+    # extreme of span must be the candidate itself (turning point localization)
+    if parent_direction == "up":
+        best_price = max(s.price for s in cands)
+        if parent_extreme_price is not None and best_price > parent_extreme_price:
+            return None  # new extreme beyond parent -> excluded
+        pool = [s for s in cands if s.price == best_price]
+    else:
+        best_price = min(s.price for s in cands)
+        if parent_extreme_price is not None and best_price < parent_extreme_price:
+            return None
+        pool = [s for s in cands if s.price == best_price]
+    pool.sort(key=lambda s: _time_of(bars, s.confirm_idx) or "")
+    return pool[0]
+
+def build_causal_nesting(per_level):
+    """D1: executable nesting. Descends only while each finer link is
+    confirmed no later than the moment the chain becomes usable; the
+    chain's executable_time is max(confirm_time of all links) -- nothing
+    is consumed before every link was knowable. Chains are labelled
+    executable=True only when depth>=2 or a single-level trend divergence."""
+    out = []
+    for level in LEVELS:
+        a = per_level.get(level)
+        if a is None:
+            continue
+        for s in a.signals:
+            if s.seg_index is None or not ("divergence" in s.kind or s.kind in ("buy1", "sell1")):
+                continue
+            if s.kind not in ("divergence_top", "divergence_bottom", "buy1", "sell1"):
+                continue
+            seg = a.segments[s.seg_index] if s.seg_index < len(a.segments) else None
+            if seg is None or not getattr(seg, "confirmed", True):
+                continue
+            chain = {"side": s.side, "direction": "up" if s.side == "sell" else "down",
+                     "start_level": level, "links": [], "causal": True}
+            cur_level, cur_sig, cur_seg = level, s, seg
+            while True:
+                st, et = _seg_span_times(per_level[cur_level].bars, cur_seg)
+                link = {"level": cur_level, "kind": cur_sig.kind, "price": cur_sig.price,
+                        "chart_time": _time_of(per_level[cur_level].bars, cur_sig.chart_idx),
+                        "confirm_time": _time_of(per_level[cur_level].bars, cur_sig.confirm_idx),
+                        "seg_start_time": st, "seg_end_time": et,
+                        "seg_direction": cur_seg.direction, "evidence": list(cur_sig.evidence)}
+                chain["links"].append(link)
+                nxt = finer_level(cur_level)
+                if nxt is None or nxt not in per_level:
+                    break
+                na = per_level[nxt]
+                parent_extreme = cur_seg.high if cur_seg.direction == "up" else cur_seg.low
+                nsig = _find_causal_signal_in_span(na, st, et, s.side, parent_extreme, cur_seg.direction)
+                if nsig is None or nsig.seg_index is None or nsig.seg_index >= len(na.segments):
+                    break
+                nseg = na.segments[nsig.seg_index]
+                if not getattr(nseg, "confirmed", True):
+                    break
+                cur_level, cur_sig, cur_seg = nxt, nsig, nseg
+            confirms = [l["confirm_time"] for l in chain["links"] if l["confirm_time"]]
+            chain["depth"] = len(chain["links"])
+            chain["executable_time"] = max(confirms) if confirms else None
+            chain["final_level"] = chain["links"][-1]["level"]
+            chain["final_price"] = chain["links"][-1]["price"]
+            chain["final_time"] = chain["links"][-1]["chart_time"]
+            chain["executable"] = bool(chain["executable_time"]) and (
+                chain["depth"] >= 2 or chain["links"][0]["kind"] in ("divergence_top", "divergence_bottom", "buy1", "sell1"))
+            chain["kind_note"] = "因果区间套: 全部环节确认后(executable_time)方可执行"
+            out.append(chain)
+    out.sort(key=lambda c: (c["executable_time"] or "", c["start_level"]))
+    return out
+
+def _bar_index_at(bars, when_time):
+    """index of last bar with time <= when_time (string times are ISO-sortable)."""
+    lo, hi = 0, len(bars)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if bars[mid].time <= when_time:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo - 1
+
+def level_state_at(analysis, level, when_time):
+    """D2 state machine snapshot for one level at a knowable moment."""
+    if analysis is None or not when_time:
+        return {"level": level, "state": "unknown"}
+    bars = analysis.bars
+    idx = _bar_index_at(bars, when_time)
+    if idx < 0:
+        return {"level": level, "state": "unknown", "time": when_time}
+    # centers fully knowable: their seg_end segment confirmed by idx
+    known_centers = [c for c in analysis.centers
+                     if c.seg_end < len(analysis.segments) and analysis.segments[c.seg_end].confirm_idx <= idx]
+    active_center = None
+    for c in known_centers:
+        s0 = analysis.segments[c.seg_start]; s1 = analysis.segments[c.seg_end]
+        if s0.start_chart_idx <= idx <= s1.end_chart_idx:
+            active_center = c
+    last_trend = None
+    for tr in reversed(analysis.trends or []):
+        sr = tr.get("seg_range")
+        if sr and sr[1] < len(analysis.segments) and analysis.segments[sr[1]].confirm_idx <= idx:
+            last_trend = tr
+            break
+    # latest knowable signal
+    sigs = [s for s in analysis.signals if s.confirm_idx <= idx]
+    last_sig = sigs[-1] if sigs else None
+    higher = [h for h in getattr(analysis, "higher_centers", []) if h.seg_end < len(analysis.segments)
+              and analysis.segments[h.seg_end].confirm_idx <= idx]
+    if higher:
+        state = "higher_consolidation"
+        direction = None
+    elif last_trend and last_trend["type"] in ("trend_up", "trend_down"):
+        state = last_trend["type"]; direction = "up" if state == "trend_up" else "down"
+    elif active_center is not None:
+        state = "consolidation"; direction = None
+    elif known_centers:
+        state = "consolidation"; direction = None
+    else:
+        state = "forming"; direction = None
+    div_candidate = None
+    if last_sig is not None and "divergence" in last_sig.kind:
+        div_candidate = {"kind": last_sig.kind, "side": last_sig.side, "price": last_sig.price,
+                         "confirm_time": _time_of(bars, last_sig.confirm_idx)}
+    return {"level": level, "state": state, "direction": direction, "time": when_time,
+            "active_center": active_center.cid if active_center else None,
+            "last_trend": last_trend["type"] if last_trend else None,
+            "divergence_candidate": div_candidate,
+            "last_signal": ({"kind": last_sig.kind, "side": last_sig.side} if last_sig else None)}
+
+def build_formal_linkage(per_level):
+    """D2: formal linked signals. A fine signal is formally linked when
+    every coarser level's knowable state does not contradict it:
+    buy contradicts if coarser is trend_down or has an active top
+    divergence candidate; sell mirrored. Unknown/forming does not link."""
+    rows = []
+    for level in LEVELS:
+        a = per_level.get(level)
+        if a is None:
+            continue
+        coarse = [lv for lv in coarser_levels(level) if lv in per_level]
+        for s in a.signals:
+            if s.side not in ("buy", "sell"):
+                continue
+            ct = _time_of(a.bars, s.confirm_idx)
+            if not ct:
+                continue
+            states = []; formal = bool(coarse); contradicting = []
+            for lv in coarse:
+                st = level_state_at(per_level[lv], lv, ct)
+                states.append(st)
+                if st["state"] == "unknown":
+                    continue
+                div = st.get("divergence_candidate") or {}
+                contra = (
+                    (s.side == "buy" and (st["state"] == "trend_down" or (div.get("side") == "sell" and "divergence" in (div.get("kind") or ""))))
+                    or (s.side == "sell" and (st["state"] == "trend_up" or (div.get("side") == "buy" and "divergence" in (div.get("kind") or ""))))
+                )
+                if contra:
+                    contradicting.append(lv); formal = False
+            if s.kind in ("pan_divergence_bottom", "pan_divergence_top"):
+                formal = False  # spec 10.3 handled by caller/profile, never a formal entry signal here
+            rows.append({"level": level, "kind": s.kind, "side": s.side, "price": s.price,
+                         "chart_time": _time_of(a.bars, s.chart_idx), "confirm_time": ct,
+                         "formal": formal, "contradicting_levels": contradicting, "coarser_states": states,
+                         "evidence": [f"D2状态机联立: formal={formal} contradicting={contradicting}"]})
+    rows.sort(key=lambda x: (x["confirm_time"] or "", x["level"]))
+    return rows
+
 def build_nesting(per_level):
     """per_level: dict level -> Analysis. Returns list of nesting chains.
 
@@ -191,7 +378,22 @@ def analyze_multi(bars_by_level):
             per_level[lv] = analyze(bars)
     nesting = build_nesting(per_level)
     linkage = build_linkage(per_level)
-    return {"levels": per_level, "nesting": nesting, "linkage": linkage}
+    causal_nesting = build_causal_nesting(per_level)
+    formal_linkage = build_formal_linkage(per_level)
+    exec_signals = []
+    for c in causal_nesting:
+        if c.get("executable"):
+            for l in c["links"]:
+                pass
+            exec_signals.append({"side": c["side"], "kind": c["links"][-1]["kind"],
+                                 "start_level": c["start_level"], "final_level": c["final_level"],
+                                 "price": c["final_price"], "chart_time": c["final_time"],
+                                 "executable_time": c["executable_time"], "depth": c["depth"],
+                                 "chain": c})
+    exec_signals.sort(key=lambda x: x["executable_time"] or "")
+    return {"levels": per_level, "nesting": nesting, "linkage": linkage,
+            "causal_nesting": causal_nesting, "formal_linkage": formal_linkage,
+            "executable_signals": exec_signals}
 
 def nesting_json(chains):
     return chains

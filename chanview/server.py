@@ -17,7 +17,9 @@ def _bars_for(code, count, use_cache_only=False, period="daily"):
             return bars, src, fetch_quote_name(code)
     except Exception:
         pass
+    from .sources import clean_bars
     bars = load_cached(code, period=period)
+    bars, _issues = clean_bars(bars, period=period)
     return bars, "cache", fetch_quote_name(code)
 
 def _level_bars(code, period, base_bars):
@@ -35,6 +37,38 @@ def _level_bars(code, period, base_bars):
     except Exception:
         pass
     return None, "unavailable"
+
+def scan_codes(codes, period="daily", count=640):
+    """G2 scanner (cache-first, no look-ahead): per-code level posture and
+    latest signal alert. Never trades; alerts are informational."""
+    from .multilevel import level_posture
+    rows = []
+    for code in codes:
+        code = str(code).strip()
+        if not code:
+            continue
+        try:
+            bars, src, _q = _bars_for(code, count, period=period)
+            if len(bars) < 30:
+                rows.append({"code": code, "period": period, "error": "insufficient bars", "bars": len(bars)})
+                continue
+            a = analyze(bars)
+            post = level_posture(a)
+            last = post.get("last_signal") or {}
+            alert = None
+            if last.get("kind") in ("buy1", "buy2", "buy3", "divergence_bottom"):
+                alert = "buy_signal"
+            elif last.get("kind") in ("sell1", "sell2", "sell3", "divergence_top"):
+                alert = "sell_signal"
+            elif last.get("kind") in ("pan_divergence_bottom", "pan_divergence_top"):
+                alert = "pan_divergence_wait"
+            rows.append({"code": code, "period": period, "source": src, "bars": len(bars),
+                         "counts": {"pens": len(a.pens), "segments": len(a.segments), "centers": len(a.centers), "signals": len(a.signals)},
+                         "posture": post, "alert": alert,
+                         "last_time": bars[-1].time if bars else None})
+        except Exception as e:
+            rows.append({"code": code, "period": period, "error": str(e)})
+    return rows
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -61,52 +95,86 @@ class H(BaseHTTPRequestHandler):
                 code = (q.get("code") or ["002466"])[0]
                 count = int((q.get("count") or ["640"])[0])
                 upto = q.get("upto", [None])[0]
+                at = q.get("at", [None])[0]
                 period = (q.get("period") or ["daily"])[0]
                 bars, src, quote = _bars_for(code, count, period=period)
-                if upto is not None:
+                total_bars = len(bars)
+                if at is not None:
+                    bars = [b for b in bars if b.time <= at]
+                elif upto is not None:
                     bars = bars[:int(upto)]
                 a = analyze(bars)
                 payload = _to_json(a, bars, f"{code}@{src}")
                 payload["quote"] = quote
                 payload["code"] = code
                 payload["period"] = period
+                payload["total_bars"] = total_bars
+                payload["at"] = at
                 return self._send(200, json.dumps(payload, ensure_ascii=False))
             if u.path == "/api/multi":
                 from .multilevel import analyze_multi, level_posture, LEVELS
-                from .sources import aggregate_bars
+                from .sources import build_level_chain_for, save_cache, load_cached, clean_bars
                 code = (q.get("code") or ["002466"])[0]
-                # build a consistent chain: fetch 30m base, aggregate daily/weekly from it;
-                # fetch 5m/1m directly when available (cached if present)
-                bars_by_level = {}
-                sources = {}
-                def _get(period, count=2000):
+                def _chain_fetch(period, count=2000, prefer=None):
                     try:
-                        b, s, _q = _bars_for(code, count, period=period)
+                        b, s = __import__("chanview.sources", fromlist=["fetch_period"]).fetch_period(code, period=period, count=count, prefer=prefer)
+                        try:
+                            save_cache(b, code, period=period)
+                        except Exception:
+                            pass
                         return b, s
                     except Exception:
-                        return None, "unavailable"
-                b30, s30 = _get("30m")
-                b5, s5 = _get("5m")
-                b1, s1 = _get("1m")
-                bd, sd = _get("daily")
-                if b1: bars_by_level["1m"] = b1; sources["1m"] = s1
-                if b5: bars_by_level["5m"] = b5; sources["5m"] = s5
-                elif b1: bars_by_level["5m"] = aggregate_bars(b1, "5m"); sources["5m"] = "agg(1m)"
-                if b30: bars_by_level["30m"] = b30; sources["30m"] = s30
-                elif b5: bars_by_level["30m"] = aggregate_bars(b5, "30m"); sources["30m"] = "agg(5m)"
-                elif b1: bars_by_level["30m"] = aggregate_bars(b1, "30m"); sources["30m"] = "agg(1m)"
-                if bd: bars_by_level["daily"] = bd; sources["daily"] = sd
-                elif b30: bars_by_level["daily"] = aggregate_bars(b30, "daily"); sources["daily"] = "agg(30m)"
-                if bars_by_level.get("daily"):
-                    bars_by_level["weekly"] = aggregate_bars(bars_by_level["daily"], "weekly"); sources["weekly"] = "agg(daily)"
+                        b = load_cached(code, period=period)
+                        b, _i = clean_bars(b, period=period)
+                        if not b:
+                            raise
+                        return b, "cache"
+                try:
+                    bars_by_level, sources, backbone = build_level_chain_for(code, fetch_fn=_chain_fetch)
+                except Exception as ce:
+                    return self._send(200, json.dumps({"code": code, "rules": "chan108.v2", "error": f"同源数据链不可用: {ce}", "sources": {}, "levels": {}, "nesting": [], "linkage": []}, ensure_ascii=False))
+                at = (q.get("at") or [None])[0]
+                if at:
+                    bars_by_level = {lv: [b for b in bs if b.time <= at] for lv, bs in bars_by_level.items()}
+                    bars_by_level = {lv: bs for lv, bs in bars_by_level.items() if bs}
                 res = analyze_multi(bars_by_level)
-                payload = {"code": code, "rules": "chan108.v2", "sources": sources,
-                           "levels": {}, "nesting": res["nesting"], "linkage": res["linkage"]}
+                payload = {"code": code, "rules": "chan108.v2", "backbone": backbone, "sources": sources, "at": at,
+                           "levels": {}, "nesting": res["nesting"], "linkage": res["linkage"],
+                           "causal_nesting": res.get("causal_nesting", []),
+                           "formal_linkage": res.get("formal_linkage", []),
+                           "executable_signals": [{"side": e["side"], "kind": e["kind"], "start_level": e["start_level"],
+                                                   "final_level": e["final_level"], "price": e["price"],
+                                                   "chart_time": e["chart_time"], "executable_time": e["executable_time"],
+                                                   "depth": e["depth"]} for e in res.get("executable_signals", [])]}
+                res["nesting"] = [dict(c, kind_note="展示型链接(全样本)，不可直接交易") for c in res["nesting"]]
+                payload["nesting"] = res["nesting"]
                 for lv, a in res["levels"].items():
                     one = _to_json(a, a.bars, f"{code}@{lv}")
                     one["posture"] = level_posture(a)
+                    one["realtime_tail"] = sum(1 for b in a.bars if not getattr(b, "closed", True))
                     payload["levels"][lv] = one
                 return self._send(200, json.dumps(payload, ensure_ascii=False))
+            if u.path == "/api/scan":
+                codes = (q.get("codes") or ["002466"])[0].split(",")
+                period = (q.get("period") or ["daily"])[0]
+                count = int((q.get("count") or ["640"])[0])
+                rows = scan_codes(codes, period=period, count=count)
+                return self._send(200, json.dumps({"codes": codes, "period": period, "rows": rows}, ensure_ascii=False))
+            if u.path == "/api/backtest":
+                from .backtest import run_generic
+                code = (q.get("code") or ["002466"])[0]
+                period = (q.get("period") or ["30m"])[0]
+                start = (q.get("start") or ["2026-01-01"])[0]
+                cash0 = float((q.get("cash0") or ["1000000"])[0])
+                slip = float((q.get("slippage_bps") or ["0"])[0])
+                limit_pct = (q.get("limit_pct") or [None])[0]
+                limit_pct = float(limit_pct) if limit_pct not in (None, "", "none") else None
+                bars, src, _q = _bars_for(code, 5000, period=period)
+                out, _warm, _a = run_generic(code=code, period=period, start=start, cash0=cash0, bars=bars, slippage_bps=slip, limit_pct=limit_pct)
+                summary = {k: out.get(k) for k in ("code","level","start","return","final_value","final_cash","open_shares","bench_buyhold_return","metrics","blocked_count","bars_total_warm")}
+                summary["trades"] = out.get("trades", [])
+                summary["source"] = src
+                return self._send(200, json.dumps(summary, ensure_ascii=False))
             return self._send(404, json.dumps({"error": "not found"}))
         except Exception as e:
             return self._send(500, json.dumps({"error": str(e)}, ensure_ascii=False))

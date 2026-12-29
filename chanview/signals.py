@@ -28,8 +28,27 @@ def build_signals(bars, norm, pens, segs, centers):
     closes=[b.close for b in bars]
     _,_,hist = macd(closes)
     center_of_seg={}
+    center_obj_of_seg={}
     for c in centers:
-        for si in range(c.seg_start,c.seg_end+1): center_of_seg[si]=c.cid
+        for si in range(c.seg_start,c.seg_end+1):
+            center_of_seg[si]=c.cid; center_obj_of_seg[si]=c
+    def center_before(seg_idx):
+        # last center ending at or before seg_idx (its leverage center for a leaving segment)
+        cand=[c for c in centers if c.seg_end<=seg_idx]
+        return cand[-1] if cand else None
+    def third_class_inside_or_at(c_idx):
+        # returns (ok, confirm_idx, center) if segment c_idx contains a third-class
+        # point wrt the center it leaves: leaving seg L, pullback seg L+1 not re-entering.
+        bc=center_before(c_idx)
+        if bc is None: return (False,None,None)
+        leave=bc.seg_end+1
+        if leave+1>c_idx or leave+1>=len(segs): return (False,None,bc)
+        pull=segs[leave+1]; lev=segs[leave]
+        if lev.direction=="up" and pull.direction=="down" and pull.low>=bc.zg:
+            return (True,pull.confirm_idx,bc)
+        if lev.direction=="down" and pull.direction=="up" and pull.high<=bc.zd:
+            return (True,pull.confirm_idx,bc)
+        return (False,None,bc)
     for i in range(2,len(segs)):
         A,B,C = segs[i-2],segs[i-1],segs[i]
         if not (A.direction==C.direction and B.direction!=A.direction): continue
@@ -37,6 +56,11 @@ def build_signals(bars, norm, pens, segs, centers):
         # trend precondition: >=2 distinct centers in A..C or B inside a center span
         cids={center_of_seg.get(A.pen_start),center_of_seg.get(i-1),center_of_seg.get(i)}
         cids.discard(None)
+        a_center=center_obj_of_seg.get(i-2) or center_before(i-2)
+        b_center=center_obj_of_seg.get(i-1) or center_before(i-1)
+        same_level_centers = (a_center is not None and b_center is not None
+                              and a_center.cid!=b_center.cid and a_center.level==b_center.level)
+        third_ok, third_confirm, third_center = third_class_inside_or_at(i)
         new_extreme = (C.end_price>A.end_price) if A.direction=="up" else (C.end_price<A.end_price)
         areaA = hist_area(hist,A.start_chart_idx,A.end_chart_idx,A.direction)
         areaC = hist_area(hist,C.start_chart_idx,C.end_chart_idx,C.direction)
@@ -51,24 +75,27 @@ def build_signals(bars, norm, pens, segs, centers):
         # Fall back to amplitude only when histogram area is unavailable (flat series).
         weaker = macd_weaker if areaA > 0 else amp_weaker
         if new_extreme and weaker:
-            if len(cids)>=2:
+            if len(cids)>=2 and same_level_centers and third_ok:
                 kind = "divergence_top" if A.direction=="up" else "divergence_bottom"
                 side = "sell" if A.direction=="up" else "buy"
                 bkind = "sell1" if side=="sell" else "buy1"
+                verdict="面积与平均力度同向衰减(标准背驰)" if avg_weaker else "面积衰减但平均力度未衰减(置信度降低,须次级别确认)"
                 ev=[f"MACD面积(主判据): A={areaA:.1f} > C={areaC:.1f} (C<A)",
-                    f"平均力度(辅): A={avgA:.3f} C={avgC:.3f} {'C<A' if avg_weaker else 'C>=A'}",
+                    f"力度裁决: {verdict}; 平均力度 A={avgA:.3f} C={avgC:.3f}",
                     f"段幅度(参照): A={A.amplitude:.2f} C={C.amplitude:.2f} {'C<A' if amp_weaker else 'C>=A'}",
                     f"C段创新{'高' if A.direction=='up' else '低'} {C.end_price:.2f} (A端 {A.end_price:.2f})",
-                    f"涉及中枢 {sorted(cids)} (>=2, 趋势背驰前提《37课》)"]
-                sigs.append(Signal(kind,side,C.end_price,C.end_chart_idx,C.confirm_idx,
+                    f"涉及中枢 {sorted(cids)} (>=2, 趋势背驰前提《37课》)",
+                    f"结构前提: A中枢#{a_center.cid if a_center else '?'} 与 B中枢#{b_center.cid if b_center else '?'} 同级别={same_level_centers}; C含对B的第三类点={third_ok}"]
+                sig_confirm = third_confirm if (third_ok and third_confirm and third_confirm>C.confirm_idx) else C.confirm_idx
+                sigs.append(Signal(kind,side,C.end_price,C.end_chart_idx,sig_confirm,
                                    f"{'顶' if side=='sell' else '底'}背驰",ev,seg_index=i))
-                sigs.append(Signal(bkind,side,C.end_price,C.end_chart_idx,C.confirm_idx,
+                sigs.append(Signal(bkind,side,C.end_price,C.end_chart_idx,sig_confirm,
                                    f"{'第一类卖点' if side=='sell' else '第一类买点'} (趋势背驰)",ev,seg_index=i))
             else:
                 ev=[f"MACD面积(主判据): A={areaA:.1f} > C={areaC:.1f} (C<A)",
                     f"平均力度(辅): A={avgA:.3f} C={avgC:.3f} {'C<A' if avg_weaker else 'C>=A'}",
                     f"段幅度(参照): A={A.amplitude:.2f} C={C.amplitude:.2f} {'C<A' if amp_weaker else 'C>=A'}",
-                    f"C段同向但所属中枢<2 → 盘整背驰, 非趋势背驰(第27课)"]
+                    f"C段同向但结构前提不全(中枢>=2/同级别/含第三类点 不全满足) → 盘整背驰, 非趋势背驰(第27/37课)"]
                 sigs.append(Signal("pan_divergence_top" if A.direction=="up" else "pan_divergence_bottom",
                                    "sell" if A.direction=="up" else "buy",
                                    C.end_price,C.end_chart_idx,C.confirm_idx,"盘整背驰",ev,seg_index=i))
@@ -77,32 +104,48 @@ def build_signals(bars, norm, pens, segs, centers):
     for f in firsts:
         # find segment ending at f.chart_idx
         idx=next((i for i,s in enumerate(segs) if s.end_chart_idx==f.chart_idx and s.direction==("down" if f.side=="buy" else "up")),None)
-        if idx is None or idx+2>=len(segs): continue
-        up=segs[idx+1]; pull=segs[idx+2]
-        if f.side=="buy" and pull.direction=="down" and pull.end_price>=f.price:
-            sigs.append(Signal("buy2","buy",pull.end_price,pull.end_chart_idx,pull.confirm_idx,
-                "第二类买卖点 (首买后第一次次级回调不破首买低点)",
-                [f"源于第一类买点 @{f.price:.2f} (bar {f.chart_idx})",f"回调段{idx+2} 低点 {pull.end_price:.2f} >= 首买价"],seg_index=idx+2))
-        if f.side=="sell" and pull.direction=="up" and pull.end_price<=f.price:
-            sigs.append(Signal("sell2","sell",pull.end_price,pull.end_chart_idx,pull.confirm_idx,
-                "第二类买卖点 (首卖后第一次次级回抽不破首卖高点)",
-                [f"源于第一类卖点 @{f.price:.2f} (bar {f.chart_idx})",f"回抽段{idx+2} 高点 {pull.end_price:.2f} <= 首卖价"],seg_index=idx+2))
+        if idx is None: continue
+        # C3: each secondary pullback after the first buy/sell, while the
+        # intervening thrust makes a new extreme and the pullback holds the
+        # first-point extreme, is another second-class point; stop when broken.
+        j=idx+2
+        while j < len(segs):
+            pull=segs[j]
+            if f.side=="buy" and pull.direction=="down":
+                if pull.end_price < f.price: break
+                sigs.append(Signal("buy2","buy",pull.end_price,pull.end_chart_idx,pull.confirm_idx,
+                    "第二类买卖点 (首买后次级回调不破首买低点)",
+                    [f"源于第一类买点 @{f.price:.2f} (bar {f.chart_idx})",f"回调段{j} 低点 {pull.end_price:.2f} >= 首买价"],seg_index=j))
+            elif f.side=="sell" and pull.direction=="up":
+                if pull.end_price > f.price: break
+                sigs.append(Signal("sell2","sell",pull.end_price,pull.end_chart_idx,pull.confirm_idx,
+                    "第二类买卖点 (首卖后次级回抽不破首卖高点)",
+                    [f"源于第一类卖点 @{f.price:.2f} (bar {f.chart_idx})",f"回抽段{j} 高点 {pull.end_price:.2f} <= 首卖价"],seg_index=j))
+            else:
+                break
+            j+=2  # skip intervening thrust segment
     for c in centers:
-        # first segment after center leaving it
+        # first segment after center leaving it; C3: subsequent pullbacks that
+        # still do not re-enter [ZD,ZG] are further third-class points, until
+        # a pullback re-enters (then the pattern ends for this center).
         leave_idx=c.seg_end+1
         if leave_idx+1>=len(segs): continue
         leave=segs[leave_idx]
         if leave.direction=="up" and (leave.low>=c.zg or (segs[leave_idx].start_price>=c.zd and leave.high>c.zg)):
-            pull=segs[leave_idx+1]
-            if pull.direction=="down" and pull.low>=c.zg:
+            j=leave_idx+1
+            while j < len(segs) and segs[j].direction=="down" and segs[j].low>=c.zg:
+                pull=segs[j]
                 sigs.append(Signal("buy3","buy",pull.end_price,pull.end_chart_idx,pull.confirm_idx,
                     "第三类买点 (离开中枢回抽不破ZG)",
-                    [f"中枢#{c.cid} [{c.zd:.2f},{c.zg:.2f}]",f"回抽低点 {pull.low:.2f} >= ZG {c.zg:.2f}"],seg_index=leave_idx+1))
+                    [f"中枢#{c.cid} [{c.zd:.2f},{c.zg:.2f}]",f"回抽段{j} 低点 {pull.low:.2f} >= ZG {c.zg:.2f}"],seg_index=j))
+                j+=2
         elif leave.direction=="down" and leave.high<c.zd:
-            pull=segs[leave_idx+1]
-            if pull.direction=="up" and pull.high<=c.zd:
+            j=leave_idx+1
+            while j < len(segs) and segs[j].direction=="up" and segs[j].high<=c.zd:
+                pull=segs[j]
                 sigs.append(Signal("sell3","sell",pull.end_price,pull.end_chart_idx,pull.confirm_idx,
                     "第三类卖点 (离开中枢回抽不破ZD)",
-                    [f"中枢#{c.cid} [{c.zd:.2f},{c.zg:.2f}]",f"回抽高点 {pull.high:.2f} <= ZD {c.zd:.2f}"],seg_index=leave_idx+1))
+                    [f"中枢#{c.cid} [{c.zd:.2f},{c.zg:.2f}]",f"回抽段{j} 高点 {pull.high:.2f} <= ZD {c.zd:.2f}"],seg_index=j))
+                j+=2
     sigs.sort(key=lambda s:(s.chart_idx,s.kind))
     return sigs

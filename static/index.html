@@ -1,11 +1,14 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
+<link rel="stylesheet" href="/static/vendor/nouislider.min.css">
 <title>ChanView 缠论分析</title>
 <style>
 body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:16px;color:#1a1a2e;background:#f7f7fa}
 h1{font-size:18px} .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
 input,button,select{font-size:14px;padding:5px 9px}
 #chart{background:#fff;border:1px solid #ddd;width:100%;height:520px}
+.mini{background:#fff;border:1px solid #ddd;width:100%;height:190px;margin:6px 0}
+.miniLab{font-size:13px;font-weight:600;margin-top:8px}
 #info{white-space:pre-wrap;background:#fff;border:1px solid #ddd;padding:10px;font-size:13px;line-height:1.55;max-height:340px;overflow:auto}
 .legend span{margin-right:14px;font-size:13px}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;vertical-align:middle;margin-right:3px}
@@ -19,7 +22,15 @@ input,button,select{font-size:14px;padding:5px 9px}
   <button id="load">加载/刷新真实数据</button>
   <span id="meta"></span>
 </div>
-<div class="bar">回放（拖动=只显示当时已知结构，无未来函数）： <input id="replay" type="range" min="30" max="640" value="640" style="flex:1"> <span id="replayLab"></span></div>
+<div class="bar">回放（拖动=只显示当时已知结构，无未来函数）：
+  <button id="stepStart" title="回到起点">|◀</button>
+  <button id="stepBack10" title="后退10根">-10</button>
+  <button id="stepBack1" title="后退1根 (←)">◀ 1根</button>
+  <div id="replay" style="flex:1;min-width:200px;margin:0 10px"></div>
+  <button id="stepFwd1" title="前进1根 (→)">1根 ▶</button>
+  <button id="stepFwd10" title="前进10根">+10</button>
+  <button id="stepEnd" title="回到最新">▶|</button>
+  <span id="replayLab" style="width:340px;flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums"></span></div>
 <div class="legend">
   <span><i class="dot" style="background:#c0392b"></i>线段</span>
   <span><i class="dot" style="background:#888"></i>笔(虚线)</span>
@@ -29,8 +40,12 @@ input,button,select{font-size:14px;padding:5px 9px}
   <span><i class="dot" style="background:#c0392b"></i>卖点</span>
   <span>尾部未确认线段以空心/虚线显示</span>
 </div>
+<div id="cursorInfo" style="background:#fff;border:1px solid #ddd;padding:6px 10px;margin:8px 0;font-size:13px;min-height:20px">鼠标悬停在图上：显示对应K线日期/时间、鼠标价格、高低价</div>
 <canvas id="chart" width="1200" height="520"></canvas>
+<div id="multiCharts" style="display:none"></div>
+<div id="execPanel" style="display:none;background:#fff;border:1px solid #ddd;padding:8px;margin:8px 0;font-size:13px"></div>
 <div id="multiPanel" style="display:none;background:#fff;border:1px solid #ddd;padding:10px;margin:10px 0;font-size:13px;line-height:1.6;max-height:420px;overflow:auto;white-space:pre-wrap"></div>
 <div id="info">加载中…</div>
+<script src="/static/vendor/nouislider.min.js"></script>
 <script src="/static/app.js"></script>
 </body></html>
