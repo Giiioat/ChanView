@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>ChanView 缠论分析</title>
+<style>
+body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:16px;color:#1a1a2e;background:#f7f7fa}
+h1{font-size:18px} .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+input,button,select{font-size:14px;padding:5px 9px}
+#chart{background:#fff;border:1px solid #ddd;width:100%;height:520px}
+#info{white-space:pre-wrap;background:#fff;border:1px solid #ddd;padding:10px;font-size:13px;line-height:1.55;max-height:340px;overflow:auto}
+.legend span{margin-right:14px;font-size:13px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;vertical-align:middle;margin-right:3px}
+</style></head><body>
+<h1>ChanView · 缠论结构分析（chan108.v2 多级别）</h1>
+<div class="bar">
+  代码 <input id="code" value="002466" size="10">
+  周期 <select id="period"><option value="weekly">周线</option><option value="daily" selected>日线</option><option value="30m">30分钟</option><option value="5m">5分钟</option><option value="1m">1分钟</option></select>
+  <button id="multiBtn">多级别联立/区间套</button>
+  条数 <select id="count"><option>320</option><option selected>640</option><option>1000</option></select>
+  <button id="load">加载/刷新真实数据</button>
+  <span id="meta"></span>
+</div>
+<div class="bar">回放（拖动=只显示当时已知结构，无未来函数）： <input id="replay" type="range" min="30" max="640" value="640" style="flex:1"> <span id="replayLab"></span></div>
+<div class="legend">
+  <span><i class="dot" style="background:#c0392b"></i>线段</span>
+  <span><i class="dot" style="background:#888"></i>笔(虚线)</span>
+  <span><i class="dot" style="background:#2471a3"></i>中枢区间</span>
+  <span><i class="dot" style="background:#e67e22"></i>背驰</span>
+  <span><i class="dot" style="background:#27ae60"></i>买点</span>
+  <span><i class="dot" style="background:#c0392b"></i>卖点</span>
+  <span>尾部未确认线段以空心/虚线显示</span>
+</div>
+<canvas id="chart" width="1200" height="520"></canvas>
+<div id="multiPanel" style="display:none;background:#fff;border:1px solid #ddd;padding:10px;margin:10px 0;font-size:13px;line-height:1.6;max-height:420px;overflow:auto;white-space:pre-wrap"></div>
+<div id="info">加载中…</div>
+<script src="/static/app.js"></script>
+</body></html>

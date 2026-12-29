@@ -1,0 +1,429 @@
+"""
+缠中说禅结构引擎 (rules chan108.v2, 见 specs 第10节)
+
+Pipeline: raw bars -> inclusion-normalized bars -> fractals -> pens
+          -> segments (feature sequence) -> centers -> trend types
+          -> divergence (A+B segments / MACD) -> buy/sell points.
+
+Sources: 《教你炒股票108》 lessons 15-21,24,27,29,37,43,62,63,65,67,71,78.
+Confirmed segments/centers are never rewritten by later bars except the
+still-forming (unconfirmed) tail, which is flagged `confirmed=False`.
+Precision is fixed per-run (no per-bar rounding), per lessons 64/81.
+"""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from typing import Optional
+from .models import Bar, NormBar, Fractal, Pen, Segment, Center, Signal
+from .indicators import macd
+
+RULES_VERSION = "chan108.v2"
+
+# ---------------------------------------------------------------- inclusion
+def _contains(a: NormBar, b_high: float, b_low: float) -> bool:
+    return (b_high <= a.high and b_low >= a.low) or (a.high <= b_high and a.low >= b_low)
+
+def normalize_bars(bars: list[Bar]) -> list[NormBar]:
+    """顺序包含处理 (62/65课). 方向由与前一非包含K线相对关系决定."""
+    out: list[NormBar] = []
+    for bar in bars:
+        if not out:
+            out.append(NormBar(bar.high, bar.low, bar.index, bar.index, "up"))
+            continue
+        prev = out[-1]
+        if _contains(prev, bar.high, bar.low):
+            # direction was stored relative to the bar before prev
+            if prev.direction == "up":
+                prev.high = max(prev.high, bar.high)
+                prev.low = max(prev.low, bar.low)
+            else:
+                prev.high = min(prev.high, bar.high)
+                prev.low = min(prev.low, bar.low)
+            prev.end_idx = bar.index
+        else:
+            direction = "up" if bar.high > prev.high else "down"
+            nb = NormBar(bar.high, bar.low, bar.index, bar.index, direction)
+            out.append(nb)
+            # fix prev direction marker for future contains of prev
+            # (already set when prev created; first bar defaults up)
+    return out
+
+# ---------------------------------------------------------------- fractals
+def find_fractals(norm: list[NormBar]) -> list[Fractal]:
+    """顶分型: 中间K线高低点均为三者最高(且严高于左侧邻居);
+    底分型反之 (62课). 标准化后无包含关系, 等号极值只能出现在右侧邻居."""
+    fr: list[Fractal] = []
+    for i in range(1, len(norm) - 1):
+        a, b, c = norm[i-1], norm[i], norm[i+1]
+        if b.high > a.high and b.low > a.low and b.high >= c.high and b.low >= c.low:
+            fr.append(Fractal("top", b.high, i, b.end_idx, c.end_idx))
+        elif b.low < a.low and b.high < a.high and b.low <= c.low and b.high <= c.high:
+            fr.append(Fractal("bottom", b.low, i, b.end_idx, c.end_idx))
+    return fr
+
+# ---------------------------------------------------------------- pens
+def build_pens(norm: list[NormBar], fractals: list[Fractal]) -> list[Pen]:
+    """相邻顶底成笔, 两顶底间至少一根K线 (62课图3/4/5).
+    同向两分型间无异向分型时忽略第一个 (65课第2种情况).
+    少量K线间隔的相邻顶底若违反结合律则合并处理."""
+    if len(fractals) < 2:
+        return []
+    # step1: same-kind adjacent with nothing between -> drop the first
+    pts: list[Fractal] = []
+    for f in fractals:
+        if pts and pts[-1].kind == f.kind:
+            # first turn was too small to matter -> ignore earlier (65课)
+            pts[-1] = f
+        else:
+            pts.append(f)
+    # step2: adjacent opposite fractals must have >=1 norm bar between middles
+    # middle of top/bottom is norm_idx; distance must be >=2 (i.e. one bar between)
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(pts) - 1):
+            if abs(pts[i+1].norm_idx - pts[i].norm_idx) < 2:
+                # violate结合律: drop the weaker (less extreme in its own direction)
+                # keep the more extreme of the two points
+                a, b = pts[i], pts[i+1]
+                if a.kind == "top":
+                    drop = i if a.price < b.price else i + 1  # b is bottom, prices incomparable -> drop earlier
+                    drop = i
+                else:
+                    drop = i
+                del pts[drop]
+                changed = True
+                break
+        # re-collapse same-kind after deletion
+        tmp: list[Fractal] = []
+        for f in pts:
+            if tmp and tmp[-1].kind == f.kind:
+                # keep more extreme
+                if (tmp[-1].kind == "top" and f.price > tmp[-1].price) or (tmp[-1].kind == "bottom" and f.price < tmp[-1].price):
+                    tmp[-1] = f
+            else:
+                tmp.append(f)
+        pts = tmp
+    pens: list[Pen] = []
+    for i in range(len(pts) - 1):
+        a, b = pts[i], pts[i+1]
+        direction = "up" if b.kind == "top" else "down"
+        pens.append(Pen(direction, i, a.price, b.price,
+                        a.chart_idx, b.chart_idx, a.confirm_idx, b.confirm_idx,
+                        a.norm_idx, b.norm_idx))
+    return pens
+
+# ---------------------------------------------------------------- segments
+@dataclass
+class _FE:
+    """feature-sequence element derived from an opposite-direction pen."""
+    high: float
+    low: float
+    first_pen: int   # first pen merged into this std element
+    last_pen: int
+
+def _std_feature(elems: list[_FE], seg_dir: str) -> list[_FE]:
+    """标准特征序列 (67课): 把元素当K线做非包含处理.
+    向上线段的特征元素向下 -> [minG, minD]; 向下线段的特征元素向上 -> [maxG, maxD]."""
+    out: list[_FE] = []
+    for e in elems:
+        if not out:
+            out.append(_FE(e.high, e.low, e.first_pen, e.last_pen)); continue
+        p = out[-1]
+        contained = (e.high <= p.high and e.low >= p.low) or (p.high <= e.high and p.low >= e.low)
+        if contained:
+            if seg_dir == "up":
+                p.high = min(p.high, e.high); p.low = min(p.low, e.low)
+            else:
+                p.high = max(p.high, e.high); p.low = max(p.low, e.low)
+            p.last_pen = e.last_pen
+        else:
+            out.append(_FE(e.high, e.low, e.first_pen, e.last_pen))
+    return out
+
+def _feat_fractal(std: list[_FE], seg_dir: str, start_pos: int = 1):
+    """在标准特征序列中找第一个分型(位置>=start_pos).
+    向上线段只看顶分型, 向下线段只看底分型 (67课). 返回位置或None."""
+    for i in range(max(1, start_pos), len(std) - 1):
+        a, b, c = std[i-1], std[i], std[i+1]
+        if seg_dir == "up":
+            if b.high > a.high and b.high >= c.high and b.low > a.low and b.low >= c.low:
+                return i
+        else:
+            if b.low < a.low and b.low <= c.low and b.high < a.high and b.high <= c.high:
+                return i
+    return None
+
+def _disjoint(a: _FE, b: _FE) -> bool:
+    return b.low > a.high or a.low > b.high
+
+def _reverse_confirm(pens, turn_pen: int, old_dir: str):
+    """情形二确认 (67课): 自转折点出发的反向候选序列的特征序列出现分型,
+    则原线段在该转折点结束. 期间若反方向(=原方向)的笔先创出原线段
+    极值之外的新极值, 则原线段延续(中止). 返回 (status, confirm_pen_idx):
+    status in {'confirmed','abort','undecided'}."""
+    rev_dir = "down" if old_dir == "up" else "up"
+    extreme = pens[turn_pen].end_price
+    # 71课第三笔规则: 反向第一笔延伸三笔后, 第三笔(反向)破第一笔结束点 -> 新线段必成立, 旧段在turn_pen结束
+    if turn_pen + 3 < len(pens):
+        p1, p3 = pens[turn_pen + 1], pens[turn_pen + 3]
+        if p1.direction == rev_dir and p3.direction == rev_dir:
+            if (rev_dir == "up" and p3.end_price > p1.end_price) or (rev_dir == "down" and p3.end_price < p1.end_price):
+                return "confirmed", turn_pen + 3
+    elems: list[_FE] = []
+    j = turn_pen + 1
+    while j < len(pens):
+        p = pens[j]
+        if p.direction != rev_dir:  # feature element of reverse candidate
+            if old_dir == "up" and p.end_price > extreme:
+                return "abort", j
+            if old_dir == "down" and p.end_price < extreme:
+                return "abort", j
+            elems.append(_FE(p.high, p.low, j, j))
+            std = _std_feature(elems, rev_dir)
+            pos = _feat_fractal(std, rev_dir)
+            if pos is not None:
+                return "confirmed", std[pos + 1].last_pen
+        j += 1
+    return "undecided", None
+
+def build_segments(pens: list[Pen]) -> list[Segment]:
+    """线段划分 (chan108.v1: 65 simplified break + 67 feature cases + 71 third-pen rule).
+    Scan per candidate segment:
+    (1) Pen-break first: an opposite pen whose end passes the segment
+        threshold (start extreme for the old direction). Candidate turn =
+        most extreme old-direction pen so far. Confirmation shortcuts:
+        third pen from turn breaks first pen's end (71课) or reverse
+        candidate feature fractal (_reverse_confirm). Abort if an
+        old-direction pen makes a new extreme beyond the turn.
+    (2) Feature-fractal fallback (67课情形一/二, no pen-break):
+        std feature fractal -> gap? case1 ends at turn pen;
+        case2 needs _reverse_confirm.
+    Tail segment: confirmed=False.
+    """
+    segs: list[Segment] = []
+    n = len(pens)
+    start = 0
+    while start + 2 < n:
+        d = pens[start].direction
+        opp = "down" if d == "up" else "up"
+        # running extremes within candidate segment
+        extreme_pen = start
+        extreme_price = pens[start].start_price
+        threshold = pens[start].start_price  # opposite pen must pass this to be a pen-break
+        def upd_extreme(j):
+            nonlocal extreme_pen, extreme_price, threshold
+            p = pens[j]
+            if p.direction == d:
+                if (d == "up" and p.end_price > extreme_price) or (d == "down" and p.end_price < extreme_price):
+                    extreme_pen, extreme_price = j, p.end_price
+                threshold = min(threshold, p.start_price) if d == "up" else max(threshold, p.start_price)
+        elems: list[_FE] = []
+        search_from = 1
+        end_pen = None
+        confirm_idx = None
+        pending_tail = False
+        k = start + 1
+        while k < n:
+            p = pens[k]
+            if p.direction == d:
+                upd_extreme(k)
+                k += 1
+                continue
+            # --- (1) pen-break check for opposite pen k ---
+            broke = (d == "up" and p.end_price < threshold) or (d == "down" and p.end_price > threshold)
+            if broke and extreme_pen >= start + 2:
+                tp = extreme_pen
+                # third-pen shortcut (71课)
+                confirmed_at = None
+                if k + 2 < n and pens[k+2].direction == opp:
+                    q = pens[k+2]
+                    if (opp == "up" and q.end_price > p.end_price) or (opp == "down" and q.end_price < p.end_price):
+                        confirmed_at = q.end_confirm_idx
+                if confirmed_at is None:
+                    status, cp = _reverse_confirm(pens, tp, d)
+                    if status == "confirmed":
+                        confirmed_at = pens[cp].end_confirm_idx
+                    elif status == "abort":
+                        confirmed_at = None
+                        # old segment continues; fall through to feature processing
+                    else:
+                        pending_tail = True
+                        break
+                if confirmed_at is not None:
+                    end_pen = tp
+                    confirm_idx = confirmed_at
+                    break
+                # aborted pen-break: continue feature processing below for this pen
+            # --- (2) feature sequence processing ---
+            elems.append(_FE(p.high, p.low, k, k))
+            std = _std_feature(elems, d)
+            pos = _feat_fractal(std, d, search_from)
+            if pos is not None:
+                gap = _disjoint(std[pos-1], std[pos])
+                tp = std[pos].first_pen - 1
+                while tp > start and pens[tp].direction != d:
+                    tp -= 1
+                if pens[tp].direction == d and tp >= start + 2:
+                    if not gap:
+                        end_pen = tp
+                        confirm_idx = pens[std[pos+1].last_pen].end_confirm_idx
+                        break
+                    status, cp = _reverse_confirm(pens, tp, d)
+                    if status == "confirmed":
+                        end_pen = tp
+                        confirm_idx = pens[cp].end_confirm_idx
+                        break
+                    elif status == "abort":
+                        search_from = pos + 1
+                    else:
+                        pending_tail = True
+                        break
+                else:
+                    search_from = pos + 1
+            k += 1
+        if end_pen is None:
+            src_end = extreme_pen if pending_tail else None
+            if pending_tail and src_end is not None and src_end - start + 1 >= 3:
+                seg = Segment(d, start, src_end, pens[start].start_price, pens[src_end].end_price,
+                              pens[start].start_chart_idx, pens[src_end].end_chart_idx,
+                              pens[src_end].end_confirm_idx, confirmed=False)
+                seg.peak_price = max(x.high for x in pens[start:src_end+1])
+                seg.trough_price = min(x.low for x in pens[start:src_end+1])
+                segs.append(seg)
+                start = src_end + 1
+                if start < n:
+                    # remaining pens as unconfirmed tail segment(s): handle next loop
+                    if start + 2 < n:
+                        continue
+                break
+            e = n - 1
+            while e >= start and pens[e].direction != d:
+                e -= 1
+            if e - start + 1 >= 3:
+                seg = Segment(d, start, e, pens[start].start_price, pens[e].end_price,
+                              pens[start].start_chart_idx, pens[e].end_chart_idx,
+                              pens[e].end_confirm_idx, confirmed=False)
+                seg.peak_price = max(x.high for x in pens[start:e+1])
+                seg.trough_price = min(x.low for x in pens[start:e+1])
+                segs.append(seg)
+            break
+        seg = Segment(d, start, end_pen, pens[start].start_price, pens[end_pen].end_price,
+                      pens[start].start_chart_idx, pens[end_pen].end_chart_idx,
+                      confirm_idx, confirmed=True)
+        seg.peak_price = max(x.high for x in pens[start:end_pen+1])
+        seg.trough_price = min(x.low for x in pens[start:end_pen+1])
+        segs.append(seg)
+        start = end_pen + 1
+    return segs
+
+# ---------------------------------------------------------------- centers
+def build_centers(segs: list[Segment]) -> list[Center]:
+    """中枢: 连续三段线段的公共重叠区 [max lows, min highs] (17/18课).
+    延伸: 后续线段与中枢区间重叠(或离开后回归)则并入同一中枢;
+    当后续连续三段形成与当前中枢区间不相交的公共重叠时, 当前中枢结束,
+    新中枢自该三段起形成 (20课: 更大级别/新同级中枢产生条件).
+    以线段为次级部件的本图级别中枢, chan108.v1."""
+    centers: list[Center] = []
+    n = len(segs)
+    cid = 0
+    i = 0
+    while i + 2 < n:
+        a, b, c = segs[i], segs[i+1], segs[i+2]
+        zd = max(a.low, b.low, c.low); zg = min(a.high, b.high, c.high)
+        if zd > zg:
+            i += 1; continue
+        zdir = a.direction
+        ctr = Center(cid, zd, zg, i, i + 2, zdir)
+        def _accum(s):
+            if s.direction == zdir:
+                ctr.gg = max(ctr.gg, s.high); ctr.g = min(ctr.g, s.high) if ctr.g else s.high
+                ctr.d = max(ctr.d, s.low); ctr.dd = min(ctr.dd, s.low) if ctr.dd else s.low
+        for s in segs[i:i+3]: _accum(s)
+        if not ctr.gg:
+            zs=[s for s in segs[i:i+3] if s.direction==zdir]
+            ctr.gg=max(s.high for s in zs); ctr.g=min(s.high for s in zs); ctr.d=max(s.low for s in zs); ctr.dd=min(s.low for s in zs)
+        j = i + 3
+        while j < n:
+            s = segs[j]
+            overlaps = s.low <= zg and s.high >= zd
+            if not overlaps and j + 2 < n:
+                x, y, z = segs[j], segs[j+1], segs[j+2]
+                zd2 = max(x.low, y.low, z.low); zg2 = min(x.high, y.high, z.high)
+                if zd2 <= zg2 and (zg2 < zd or zd2 > zg):
+                    break  # 新中枢(不相交)形成, 当前中枢结束
+            ctr.seg_end = j
+            _accum(s)
+            j += 1
+        centers.append(ctr); cid += 1
+        i = ctr.seg_end + 1
+    return centers
+
+# ---------------------------------------------------------------- trends
+def trend_types(segs: list[Segment], centers: list[Center]) -> list[dict]:
+    """走势类型: 单中枢=盘整, >=2同向不重叠中枢=趋势 (17/18课).
+    以中枢归属划分: 段落在中枢覆盖范围内归中枢; 中枢间的连接段
+    方向决定趋势方向. 返回时间顺序的类型列表."""
+    out: list[dict] = []
+    if not centers:
+        return out
+    for idx, c in enumerate(centers):
+        if idx == 0:
+            out.append({"type": "consolidation", "center": c.cid,
+                        "seg_range": (c.seg_start, c.seg_end)})
+            continue
+        prev = centers[idx-1]
+        # segments between centers
+        direction = "up" if c.zd > prev.zg else ("down" if c.zg < prev.zd else "overlap")
+        if direction == "overlap":
+            out.append({"type": "consolidation", "center": c.cid,
+                        "seg_range": (c.seg_start, c.seg_end),
+                        "note": "与前中枢重叠→级别扩展候选"})
+            continue
+        out.append({"type": "trend_" + direction, "centers": [prev.cid, c.cid],
+                    "seg_range": (prev.seg_end + 1, c.seg_start)})
+        out.append({"type": "consolidation", "center": c.cid,
+                    "seg_range": (c.seg_start, c.seg_end)})
+    return out
+
+# ---------------------------------------------------------------- validation
+def validate(bars, norm, fractals, pens, segs):
+    issues = []
+    for k in range(1, len(norm)):
+        if _contains(norm[k-1], norm[k].high, norm[k].low):
+            issues.append(f"normalized bars {k-1}/{k} still contain each other")
+    for p in pens:
+        if p.end_norm_idx - p.start_norm_idx < 2:
+            issues.append(f"pen too short at chart {p.start_chart_idx}")
+    for s in segs:
+        if s.direction not in ("up", "down"):
+            issues.append("bad segment direction")
+        if not s.gap and s.pen_end - s.pen_start + 1 < 3:
+            issues.append(f"segment with <3 pens at {s.start_chart_idx}")
+        # endpoint inversion = irregular segment (78课), not an error: high/low use true extremes
+    return issues
+
+# ---------------------------------------------------------------- top level
+@dataclass
+class Analysis:
+    bars: list
+    norm: list
+    fractals: list
+    pens: list
+    segments: list
+    centers: list
+    trends: list
+    signals: list
+    issues: list
+    rules: str = RULES_VERSION
+
+def analyze(bars: list[Bar]) -> Analysis:
+    norm = normalize_bars(bars)
+    fr = find_fractals(norm)
+    pens = build_pens(norm, fr)
+    segs = build_segments(pens)
+    centers = build_centers(segs)
+    trends = trend_types(segs, centers)
+    from .signals import build_signals
+    signals = build_signals(bars, norm, pens, segs, centers)
+    issues = validate(bars, norm, fr, pens, segs)
+    return Analysis(bars, norm, fr, pens, segs, centers, trends, signals, issues)
