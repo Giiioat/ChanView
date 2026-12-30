@@ -3,6 +3,11 @@
 > Living overview of review reports and Finding status.
 > Individual Review and Response reports are immutable historical records; update this index as later rounds independently verify fixes.
 
+## Governing review documents
+
+- [Review Protocol](REVIEW-PROTOCOL.md) — mandatory process, evidence standards, finding lifecycle, and self-consistency checks.
+- [Review Baseline](REVIEW-BASELINE.md) — frozen SEGMENT-V1 decisions, historical CR-000 assessment, and unresolved definitions. Revalidate against current code before each review.
+
 ## Review reports
 
 | Review | Reviewer report | Supplemental record | Reviewed code commit | Notes |
