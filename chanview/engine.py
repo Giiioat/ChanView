@@ -164,26 +164,42 @@ def _feat_fractal(std: list[_FE], seg_dir: str, start_pos: int = 1):
 def _disjoint(a: _FE, b: _FE) -> bool:
     return b.low > a.high or a.low > b.high
 
-def _reverse_confirm(pens, turn_pen: int, old_dir: str, threshold=None):
+def _l65_breaks(pens, start: int, k: int, d: str) -> bool:
+    """Lesson 65 pen-break test (paras 14-15), pen-index mapping (CR-005):
+    upward segment sequence d1,g1,d2,g2,... is broken when some opposite
+    bottom dj <= gi with j >= i+2. Facing pen k (opposite direction), the
+    eligible earlier tops are the end prices of same-direction pens in
+    [start, k) EXCLUDING the most recent one (the j>=i+2 offset); the test
+    is inclusive (<= / >=). Downward segments are symmetric."""
+    if k <= start or pens[k].direction == d:
+        return False
+    same_ends = [pens[j].end_price for j in range(start, k) if pens[j].direction == d]
+    eligible = same_ends[:-1]  # drop most recent same-direction pen
+    if not eligible:
+        return False
+    if d == "up":
+        return pens[k].end_price <= max(eligible)
+    return pens[k].end_price >= min(eligible)
+
+def _reverse_confirm(pens, turn_pen: int, old_dir: str, seg_start=None):
     """情形二确认 (67课): 自转折点出发的反向候选序列的特征序列出现分型,
     则原线段在该转折点结束. 期间若反方向(=原方向)的笔先创出原线段
     极值之外的新极值, 则原线段延续(中止). 返回 (status, confirm_pen_idx):
     status in {'confirmed','abort','undecided'}.
 
-    threshold: 旧线段笔破坏阈值（同向笔起点极值，工程口径 CR-004 裁决）。
-    为 None 时禁用 71课第三笔快捷（安全默认），仅走特征序列扫描。"""
+    seg_start: 旧线段候选在笔序列中的起点下标。71课第三笔快捷仅当
+    seg_start 非空、转折后第一笔按 65课判据自身破坏旧段时可用；
+    为 None 时禁用快捷（安全默认），仅走特征序列扫描。"""
     rev_dir = "down" if old_dir == "up" else "up"
     extreme = pens[turn_pen].end_price
-    # CR-003 fix (CR-004 source-only confirmed P1, Lessons 67/71):
-    # 71课第三笔规则仅适用于「从转折点开始的第一笔就破坏了前线段」：
-    # 该笔延伸三笔后, 第三笔(反向)破第一笔结束点 -> 新线段必成立, 旧段结束。
-    # 若第一笔未破坏阈值(最早破坏笔在后), 不得用本快捷，须走 67课特征序列。
-    if threshold is not None and turn_pen + 3 < len(pens):
+    # CR-003 (CR-004/CR-005 confirmed P1, Lessons 65/67/71): the third-pen
+    # shortcut applies only when the first pen from the turning point is
+    # itself the earliest pen breaking the old segment under the Lesson-65
+    # definition; otherwise the Lesson-67 feature-sequence route governs.
+    if seg_start is not None and turn_pen + 3 < len(pens):
         p1, p3 = pens[turn_pen + 1], pens[turn_pen + 3]
         if p1.direction == rev_dir and p3.direction == rev_dir:
-            p1_breaks = (old_dir == "up" and rev_dir == "down" and p1.end_price < threshold) or \
-                        (old_dir == "down" and rev_dir == "up" and p1.end_price > threshold)
-            if p1_breaks:
+            if _l65_breaks(pens, seg_start, turn_pen + 1, old_dir):
                 if (rev_dir == "up" and p3.end_price > p1.end_price) or (rev_dir == "down" and p3.end_price < p1.end_price):
                     return "confirmed", turn_pen + 3
     elems: list[_FE] = []
@@ -217,8 +233,8 @@ def _first_three_overlap(pens, start: int) -> bool:
 def build_segments(pens: list[Pen], skip_log: list = None) -> list[Segment]:
     """线段划分 (chan108.v1: 65 simplified break + 67 feature cases + 71 third-pen rule).
     Scan per candidate segment:
-    (1) Pen-break first: an opposite pen whose end passes the segment
-        threshold (start extreme for the old direction). Candidate turn =
+    (1) Pen-break first: an opposite pen breaking the old segment under
+        the Lesson-65 definition (_l65_breaks). Candidate turn =
         most extreme old-direction pen so far. Confirmation shortcuts:
         third pen from turn breaks first pen's end (71课) or reverse
         candidate feature fractal (_reverse_confirm). Abort if an
@@ -253,16 +269,16 @@ def build_segments(pens: list[Pen], skip_log: list = None) -> list[Segment]:
         d = pens[start].direction
         opp = "down" if d == "up" else "up"
         # running extremes within candidate segment
+        # (CR-005: the former start-price threshold is retired; pen-break
+        # is the Lesson-65 test _l65_breaks over same-direction pens.)
         extreme_pen = start
         extreme_price = pens[start].start_price
-        threshold = pens[start].start_price  # opposite pen must pass this to be a pen-break
         def upd_extreme(j):
-            nonlocal extreme_pen, extreme_price, threshold
+            nonlocal extreme_pen, extreme_price
             p = pens[j]
             if p.direction == d:
                 if (d == "up" and p.end_price > extreme_price) or (d == "down" and p.end_price < extreme_price):
                     extreme_pen, extreme_price = j, p.end_price
-                threshold = min(threshold, p.start_price) if d == "up" else max(threshold, p.start_price)
         elems: list[_FE] = []
         search_from = 1
         end_pen = None
@@ -275,21 +291,24 @@ def build_segments(pens: list[Pen], skip_log: list = None) -> list[Segment]:
                 upd_extreme(k)
                 k += 1
                 continue
-            # --- (1) pen-break check for opposite pen k ---
-            broke = (d == "up" and p.end_price < threshold) or (d == "down" and p.end_price > threshold)
-            if broke and extreme_pen >= start + 2:
+            # --- (1) pen-break check for opposite pen k (Lesson 65) ---
+            suspended = False
+            if _l65_breaks(pens, start, k, d) and extreme_pen >= start + 2:
                 tp = extreme_pen
-                # CR-003 fix (CR-004 confirmed P1): 71课第三笔快捷的
-                # 前提是「最早破坏笔即转折点后第一笔」(k == tp+1)，且该笔
-                # 属中间地带、不入旧段特征序列。不得在任意后续首破笔 k
-                # 处重新锚定本快捷；k > tp+1 时走 67课特征序列路线。
+                # CR-003/CR-005 (Lessons 65/67/71): the third-pen shortcut
+                # requires the earliest breaking pen to be the first pen
+                # from the turning point (k == tp+1). That pen sits in the
+                # middle zone: it belongs to neither feature sequence and
+                # must never be inclusion-merged across the turning-point
+                # boundary (Lesson 71 para 12) - hence `suspended` below.
+                # k > tp+1: never re-anchor the shortcut; feature route only.
                 confirmed_at = None
                 if k == tp + 1 and k + 2 < n and pens[k+2].direction == opp:
                     q = pens[k+2]
                     if (opp == "up" and q.end_price > p.end_price) or (opp == "down" and q.end_price < p.end_price):
                         confirmed_at = q.end_confirm_idx
                 if confirmed_at is None:
-                    status, cp = _reverse_confirm(pens, tp, d, threshold)
+                    status, cp = _reverse_confirm(pens, tp, d, seg_start=start)
                     if status == "confirmed":
                         confirmed_at = pens[cp].end_confirm_idx
                     elif status == "abort":
@@ -302,7 +321,15 @@ def build_segments(pens: list[Pen], skip_log: list = None) -> list[Segment]:
                     end_pen = tp
                     confirm_idx = confirmed_at
                     break
+                if k == tp + 1:
+                    suspended = True
                 # aborted pen-break: continue feature processing below for this pen
+            if suspended:
+                # Lesson 71 middle pen: pending outcome (para 7) - keep it
+                # out of the old feature sequence; do not test a fractal
+                # on it. Scanning continues with the next pen.
+                k += 1
+                continue
             # --- (2) feature sequence processing ---
             elems.append(_FE(p.high, p.low, k, k))
             std = _std_feature(elems, d)
@@ -317,7 +344,7 @@ def build_segments(pens: list[Pen], skip_log: list = None) -> list[Segment]:
                         end_pen = tp
                         confirm_idx = pens[std[pos+1].last_pen].end_confirm_idx
                         break
-                    status, cp = _reverse_confirm(pens, tp, d, threshold)
+                    status, cp = _reverse_confirm(pens, tp, d, seg_start=start)
                     if status == "confirmed":
                         end_pen = tp
                         confirm_idx = pens[cp].end_confirm_idx

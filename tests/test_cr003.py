@@ -73,24 +73,38 @@ def _feature_down():
     return _mirror(_feature_up())
 
 
+def _ce005_up():
+    # CR-005 counterexample (Lessons 65/71): S1 100->110, X1 110->105,
+    # S2 105->120, X2 120->115, S3(turn) 115->140, X3 140->105, S4 105->135,
+    # X4 135->99. L65: bottoms d=[100,105,115,105], tops g=[110,120,140];
+    # X2 bottom 115 > g1=110 not broken; X3 bottom 105 <= g1=110 is the
+    # earliest breaker and is the first pen from the turning point;
+    # X4 (99) breaks X3's end (105) -> new segment established.
+    return [pen(0, "up", 100, 110), pen(1, "down", 110, 105), pen(2, "up", 105, 120),
+            pen(3, "down", 120, 115), pen(4, "up", 115, 140), pen(5, "down", 140, 105),
+            pen(6, "up", 105, 135), pen(7, "down", 135, 99)]
+
+
 def _case2_up():
     # 67课情形二：有缺口，须反向候选特征序列分型确认。
     # turn_pen=2 (up 105->130); turn+1 pen3 down 130->118 does NOT break
-    # threshold 100, so the 71课 shortcut precondition is False; confirmation
-    # below must come from the feature-sequence route (no-threshold call).
+    # under Lesson 65 (eligible tops excluding most recent: [115]; 118<=115
+    # false), so the 71课 shortcut precondition is False; confirmation
+    # below must come from the feature-sequence route.
     return [pen(0, "up", 100, 115), pen(1, "down", 115, 105), pen(2, "up", 105, 130),
             pen(3, "down", 130, 118), pen(4, "up", 118, 128), pen(5, "down", 128, 115),
             pen(6, "up", 115, 127), pen(7, "down", 127, 118), pen(8, "up", 118, 128)]
 
 
-# ---------------------------------------------------------------- CR-003 (post CR-004 fix)
+# ---------------------------------------------------------------- CR-003 (post CR-005 L65 fix)
 def test_cr003_path_a_anchor_turn_pen_divergence_up():
     seq = _divergence_up()
-    # Post-fix: no threshold -> shortcut disabled; pure feature route aborts
-    # at pen10 (new extreme). Segment still ends at pen2 via no-gap feature
-    # fractal (confirm 59), independent of the shortcut.
+    # seg_start=None: shortcut disabled -> pure feature route aborts at
+    # pen10. With seg_start=0 the first post-turn pen3 breaks under L65
+    # (eligible tops excluding most recent [110]; 110<=110) and pen5
+    # breaks pen3's end -> shortcut confirms at 5.
     assert _reverse_confirm(seq, 2, "up") == ("abort", 10)
-    assert _reverse_confirm(seq, 2, "up", 95) == ("abort", 10)
+    assert _reverse_confirm(seq, 2, "up", seg_start=0) == ("confirmed", 5)
     segs = build_segments(seq)
     assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 2, "up", True)
     assert segs[0].confirm_idx == seq[5].end_confirm_idx == 59
@@ -100,36 +114,70 @@ def test_cr003_path_a_anchor_turn_pen_divergence_up():
 def test_cr003_path_a_anchor_turn_pen_divergence_down_mirror():
     seq = _divergence_down()
     assert _reverse_confirm(seq, 2, "down") == ("abort", 10)
+    assert _reverse_confirm(seq, 2, "down", seg_start=0) == ("confirmed", 5)
     segs = build_segments(seq)
     assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 2, "down", True)
     assert segs[0].confirm_idx == 59
 
 
 def test_cr003_path_b_anchor_first_breaking_pen_diverges():
-    # CR-004 fixture: turn=4, first post-turn pen5 does not break threshold 95,
-    # earliest breaking pen k=7. Post-fix NEITHER shortcut may confirm:
-    # feature route is undecided -> old segment stays pending tail (49),
-    # remaining pens form an unconfirmed tail segment. (Pre-fix: 79 vs 99.)
-    for seq, d, thr in ((_pathb_up(), "up", 95), (_mirror(_pathb_up()), "down", -95)):
+    # _pathb_up under L65 (replaces the CR-004 threshold reading): tops
+    # excluding most recent before pen5 are eligible [110,120]; pen5 end
+    # 115 <= 120 breaks and pen5 == turn(4)+1 is the earliest breaker, so
+    # the 71课 shortcut is legitimately available: pen7 breaks pen5's end
+    # -> confirmed at pen7 (79). No re-anchoring at k=7 occurs.
+    for seq, d in ((_pathb_up(), "up"), (_mirror(_pathb_up()), "down")):
         assert _reverse_confirm(seq, 4, d) == ("undecided", None)
-        assert _reverse_confirm(seq, 4, d, thr) == ("undecided", None)
+        assert _reverse_confirm(seq, 4, d, seg_start=0) == ("confirmed", 7)
         segs = build_segments(seq)
-        assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 4, d, False)
-        assert segs[0].confirm_idx == seq[4].end_confirm_idx == 49
+        assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 4, d, True)
+        assert segs[0].confirm_idx == seq[7].end_confirm_idx == 79
         assert (segs[1].pen_start, segs[1].pen_end, segs[1].confirmed, segs[1].confirm_idx) == (5, 9, False, 99)
 
 
 def test_cr003_paths_coincide_when_first_reverse_pen_breaks():
-    # First post-turn pen DOES break threshold (up: pen3 120->90 < 95;
-    # down mirror: pen3 ->130 > 125): 71课 special case, shortcut allowed.
-    for seq, d, thr in ((_coincide_up(), "up", 95), (_coincide_down(), "down", 125)):
-        assert _reverse_confirm(seq, 2, d) == ("abort", 6)  # no threshold: shortcut disabled
-        assert _reverse_confirm(seq, 2, d, thr) == ("confirmed", 5)
+    # First post-turn pen breaks under L65 (eligible tops excluding most
+    # recent: [110]; pen3 end 90<=110 up / mirrored bottom test): 71课
+    # special case, shortcut allowed with seg_start, disabled without.
+    for seq, d in ((_coincide_up(), "up"), (_coincide_down(), "down")):
+        assert _reverse_confirm(seq, 2, d) == ("abort", 6)  # seg_start=None: shortcut disabled
+        assert _reverse_confirm(seq, 2, d, seg_start=0) == ("confirmed", 5)
         segs = build_segments(seq)
         assert segs[0].pen_end == 2 and segs[0].confirmed is True
         assert segs[0].confirm_idx == seq[5].end_confirm_idx == 59
         assert segs[1].pen_start == 3 and segs[1].pen_end == 5 and segs[1].confirmed is True
         assert segs[1].confirm_idx == seq[8].end_confirm_idx == 89
+
+
+def test_cr005_counterexample_first_pen_breaks_third_pen_confirms():
+    # CR-005 section 5 counterexample, both directions: the first pen
+    # from the turning point is the earliest L65 breaker, the third pen
+    # breaks its endpoint -> old segment ends, new segment starts at it.
+    from chanview.engine import _l65_breaks
+    for seq, d in ((_ce005_up(), "up"), (_mirror(_ce005_up()), "down")):
+        assert not _l65_breaks(seq, 0, 3, d)   # pen3 is NOT a breaker
+        assert _l65_breaks(seq, 0, 5, d)       # pen5 IS the earliest breaker
+        assert _reverse_confirm(seq, 4, d, seg_start=0) == ("confirmed", 7)
+        segs = build_segments(seq)
+        assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed, segs[0].confirm_idx) == (0, 4, d, True, 79)
+        assert (segs[1].pen_start, segs[1].pen_end, segs[1].direction, segs[1].confirmed) == (5, 7, "down" if d == "up" else "up", False)
+
+
+def test_cr005_equality_break_and_middle_pen_suspension():
+    # Equality: pen5 end == eligible top g1 (110<=110) counts as broken.
+    from chanview.engine import _l65_breaks
+    seq = _ce005_up()
+    seq[5] = pen(5, "down", 140, 110)
+    assert _l65_breaks(seq, 0, 5, "up") is True
+    # Para-7 pending variant: third pen stays inside the middle pen's
+    # range (106 > 105): no shortcut confirmation; old segment stays
+    # pending and the middle pen is suspended (not merged into the old
+    # feature sequence) - observable as both output segments unconfirmed.
+    pend = _ce005_up()
+    pend[7] = pen(7, "down", 135, 106)
+    assert _reverse_confirm(pend, 4, "up", seg_start=0) == ("undecided", None)
+    segs = build_segments(pend)
+    assert [(s.pen_start, s.pen_end, s.confirmed) for s in segs] == [(0, 4, False), (5, 7, False)]
 
 
 # ---------------------------------------------------------------- CR-006 transition separation (characterization)
@@ -162,12 +210,12 @@ def test_cr006_feature_fractal_case1_both_directions():
 
 def test_cr006_feature_fractal_case2_both_directions():
     # CR-004 P2: 67课情形二（有缺口）须反向特征分型确认。
-    # _case2_up turn_pen=2; first post-turn pen3 does NOT break threshold,
+    # _case2_up turn_pen=2; first post-turn pen3 does NOT break under L65,
     # so confirmation cannot come from the 71课 shortcut (disabled without
-    # threshold and precondition False with one) - pure feature route.
-    for seq, d, thr in ((_case2_up(), "up", 100), (_mirror(_case2_up()), "down", -100)):
+    # seg_start and precondition False with one) - pure feature route.
+    for seq, d in ((_case2_up(), "up"), (_mirror(_case2_up()), "down")):
         assert _reverse_confirm(seq, 2, d) == ("confirmed", 8)
-        assert _reverse_confirm(seq, 2, d, thr) == ("confirmed", 8)
+        assert _reverse_confirm(seq, 2, d, seg_start=0) == ("confirmed", 8)
         segs = build_segments(seq)
         assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 2, d, True)
         assert segs[0].confirm_idx == seq[8].end_confirm_idx == 89
@@ -182,7 +230,8 @@ def test_cr006_pending_tail_excluded_from_signals():
     from chanview.models import Bar
     from chanview.signals import build_signals
     from chanview.engine import build_centers
-    seq = _pathb_up()
+    seq = _ce005_up()
+    seq[7] = pen(7, "down", 135, 106)  # para-7 pending variant: all unconfirmed
     segs = build_segments(seq)
     assert segs and all(not s.confirmed for s in segs)
     bars = [Bar(i, f"t{i}", 100, 101, 99, 100) for i in range(120)]
