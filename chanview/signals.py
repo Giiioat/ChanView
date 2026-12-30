@@ -22,7 +22,15 @@ from .indicators import macd, hist_area
 
 def build_signals(bars, norm, pens, segs, centers):
     sigs=[]
-    if len(segs)<3: 
+    # CR-006/CR-004 P2 pending-downstream exclusion: the still-forming
+    # tail segment (confirmed=False) must not generate any signal
+    # (its end/extremes are not yet knowable). Centers already exclude
+    # it (engine.build_centers); apply the same truncation here.
+    # Earlier segment indices are unaffected by dropping the tail.
+    segs = list(segs)
+    while segs and not segs[-1].confirmed:
+        segs.pop()
+    if len(segs)<3:
         # still allow buy3 checks below
         pass
     closes=[b.close for b in bars]

@@ -1,11 +1,14 @@
-"""CR-003 定点/表征测试：对应 tests/reviews/CR-003-consolidated-re-review.md。
+"""CR-003 定点测试：对应 tests/reviews/CR-003-consolidated-re-review.md。
 
-口径来自用户裁决（2026-12-30，记录于 CR-003-response.md）：
-- CR-003 两条第三笔路径先表征（Path A 锚 turn_pen，Path B 锚首破笔 k），
-  本轮只锁现状、不改锚点，待 71 课原文核读后另行裁决；
+口径（2026-12-30 更新，见 CR-004-response.md；CR-004 原文依据确认 P1）：
+
+- 71课第三笔快捷（Path A/B）仅当转折后第一笔自身破坏旧段阈值时可用；
+  路径 B 仅 k == turn_pen+1 可用，否则走 67课特征序列路线；
 - MIDDLE_PEN 仅概念合同（首破笔不入旧段特征序列），代码无结构化状态；
 - CR-007 溯源：env_*_norm_idxs 保留全部达到包络极值的 norm 下标；
-- CR-001 跳过可见性：gate_skipped 诊断。
+- CR-001 跳过可见性：gate_skipped 诊断 + server payload 暴露。
+
+历史表征（cap 79 vs 99 分叉）已由 CR-004 修复取代：下列断言锁定修复后行为。
 """
 import sys
 sys.path.insert(0, ".")
@@ -70,16 +73,25 @@ def _feature_down():
     return _mirror(_feature_up())
 
 
-# ---------------------------------------------------------------- CR-003 characterization
+def _case2_up():
+    # 67课情形二：有缺口，须反向候选特征序列分型确认。
+    # turn_pen=2 (up 105->130); turn+1 pen3 down 130->118 does NOT break
+    # threshold 100, so the 71课 shortcut precondition is False; confirmation
+    # below must come from the feature-sequence route (no-threshold call).
+    return [pen(0, "up", 100, 115), pen(1, "down", 115, 105), pen(2, "up", 105, 130),
+            pen(3, "down", 130, 118), pen(4, "up", 118, 128), pen(5, "down", 128, 115),
+            pen(6, "up", 115, 127), pen(7, "down", 127, 118), pen(8, "up", 118, 128)]
+
+
+# ---------------------------------------------------------------- CR-003 (post CR-004 fix)
 def test_cr003_path_a_anchor_turn_pen_divergence_up():
     seq = _divergence_up()
-    # Path A anchored at turn_pen=2 confirms via pen5 (59), before break pen7.
-    assert _reverse_confirm(seq, 2, "up") == ("confirmed", 5)
+    # Post-fix: no threshold -> shortcut disabled; pure feature route aborts
+    # at pen10 (new extreme). Segment still ends at pen2 via no-gap feature
+    # fractal (confirm 59), independent of the shortcut.
+    assert _reverse_confirm(seq, 2, "up") == ("abort", 10)
+    assert _reverse_confirm(seq, 2, "up", 95) == ("abort", 10)
     segs = build_segments(seq)
-    # Characterization (verified by tracing _std_feature arrival order): in
-    # this sequence a no-gap feature fractal (pos=1 at pen5) terminates the
-    # old segment BEFORE pen7 breaks, so both paths report confirm 59 here.
-    # The clean PathA-vs-PathB divergence is locked in test_cr003_path_b_*.
     assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 2, "up", True)
     assert segs[0].confirm_idx == seq[5].end_confirm_idx == 59
     assert segs[1].confirmed is False  # new down candidate remains tail
@@ -87,31 +99,37 @@ def test_cr003_path_a_anchor_turn_pen_divergence_up():
 
 def test_cr003_path_a_anchor_turn_pen_divergence_down_mirror():
     seq = _divergence_down()
-    assert _reverse_confirm(seq, 2, "down") == ("confirmed", 5)
+    assert _reverse_confirm(seq, 2, "down") == ("abort", 10)
     segs = build_segments(seq)
     assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 2, "down", True)
     assert segs[0].confirm_idx == 59
 
 
 def test_cr003_path_b_anchor_first_breaking_pen_diverges():
-    # Clean divergence: feature fractal avoided until break pen7.
-    # Path A anchor turn=4 -> pens[7] (79); Path B anchor k=7 -> pens[9] (99),
-    # evaluated first, so build_segments uses 99.
-    for seq, d in ((_pathb_up(), "up"), (_mirror(_pathb_up()), "down")):
-        assert _reverse_confirm(seq, 4, d) == ("confirmed", 7)
+    # CR-004 fixture: turn=4, first post-turn pen5 does not break threshold 95,
+    # earliest breaking pen k=7. Post-fix NEITHER shortcut may confirm:
+    # feature route is undecided -> old segment stays pending tail (49),
+    # remaining pens form an unconfirmed tail segment. (Pre-fix: 79 vs 99.)
+    for seq, d, thr in ((_pathb_up(), "up", 95), (_mirror(_pathb_up()), "down", -95)):
+        assert _reverse_confirm(seq, 4, d) == ("undecided", None)
+        assert _reverse_confirm(seq, 4, d, thr) == ("undecided", None)
         segs = build_segments(seq)
-        assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 4, d, True)
-        assert segs[0].confirm_idx == seq[9].end_confirm_idx == 99
-        assert seq[7].end_confirm_idx == 79  # Path A would-be confirm time
+        assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 4, d, False)
+        assert segs[0].confirm_idx == seq[4].end_confirm_idx == 49
+        assert (segs[1].pen_start, segs[1].pen_end, segs[1].confirmed, segs[1].confirm_idx) == (5, 9, False, 99)
 
 
 def test_cr003_paths_coincide_when_first_reverse_pen_breaks():
-    for seq, d in ((_coincide_up(), "up"), (_coincide_down(), "down")):
-        assert _reverse_confirm(seq, 2, d) == ("confirmed", 5)
+    # First post-turn pen DOES break threshold (up: pen3 120->90 < 95;
+    # down mirror: pen3 ->130 > 125): 71课 special case, shortcut allowed.
+    for seq, d, thr in ((_coincide_up(), "up", 95), (_coincide_down(), "down", 125)):
+        assert _reverse_confirm(seq, 2, d) == ("abort", 6)  # no threshold: shortcut disabled
+        assert _reverse_confirm(seq, 2, d, thr) == ("confirmed", 5)
         segs = build_segments(seq)
         assert segs[0].pen_end == 2 and segs[0].confirmed is True
-        assert segs[0].confirm_idx == seq[5].end_confirm_idx
+        assert segs[0].confirm_idx == seq[5].end_confirm_idx == 59
         assert segs[1].pen_start == 3 and segs[1].pen_end == 5 and segs[1].confirmed is True
+        assert segs[1].confirm_idx == seq[8].end_confirm_idx == 89
 
 
 # ---------------------------------------------------------------- CR-006 transition separation (characterization)
@@ -140,6 +158,39 @@ def test_cr006_feature_fractal_case1_both_directions():
         assert segs[0].confirmed is True and segs[0].pen_end == 8, [(s.pen_end, s.confirmed) for s in segs]
         assert segs[0].direction == d
         assert segs[0].confirm_idx == seq[11].end_confirm_idx
+
+
+def test_cr006_feature_fractal_case2_both_directions():
+    # CR-004 P2: 67课情形二（有缺口）须反向特征分型确认。
+    # _case2_up turn_pen=2; first post-turn pen3 does NOT break threshold,
+    # so confirmation cannot come from the 71课 shortcut (disabled without
+    # threshold and precondition False with one) - pure feature route.
+    for seq, d, thr in ((_case2_up(), "up", 100), (_mirror(_case2_up()), "down", -100)):
+        assert _reverse_confirm(seq, 2, d) == ("confirmed", 8)
+        assert _reverse_confirm(seq, 2, d, thr) == ("confirmed", 8)
+        segs = build_segments(seq)
+        assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 2, d, True)
+        assert segs[0].confirm_idx == seq[8].end_confirm_idx == 89
+        assert (segs[1].pen_start, segs[1].pen_end, segs[1].confirmed) == (3, 5, True)
+
+
+def test_cr006_pending_tail_excluded_from_signals():
+    # CR-004 P2 downstream audit: centers already exclude the unconfirmed
+    # tail (engine) and recursive drops unconfirmed tail units; signals
+    # must likewise emit nothing for an all-unconfirmed segment list,
+    # and no signal may point at an unconfirmed segment on real data.
+    from chanview.models import Bar
+    from chanview.signals import build_signals
+    from chanview.engine import build_centers
+    seq = _pathb_up()
+    segs = build_segments(seq)
+    assert segs and all(not s.confirmed for s in segs)
+    bars = [Bar(i, f"t{i}", 100, 101, 99, 100) for i in range(120)]
+    assert build_signals(bars, [], seq, segs, []) == []
+    assert build_centers(segs) == []
+    a = analyze(sample_bars(600))
+    if a.segments and not a.segments[-1].confirmed:
+        assert all(s.seg_index is None or a.segments[s.seg_index].confirmed for s in a.signals)
 
 
 def test_cr006_middle_pen_not_in_old_feature_sequence():
@@ -182,10 +233,22 @@ def test_cr007_build_pens_synthetic_envelope_repeated_extremes():
     assert p.env_low_norm_idxs == (2, 3)  # BOTH repeated extremes preserved
     assert p.env_high_norm_idxs == (0,)
     assert p.has_inside_extreme is True
-    # interior high exceeding endpoint, repeated
+    # interior high NOT exceeding endpoint: envelope == endpoints
     norm2 = [NormBar(11, 9, 0, 0), NormBar(13.5, 12, 1, 1), NormBar(13.5, 12.5, 2, 2),
              NormBar(15, 14, 3, 3)]
     fr2 = [Fractal("bottom", 9, 0, 0, 0), Fractal("top", 15, 3, 3, 3)]
-    # note: norm bars 1..2 highs (13.5) below endpoint top (15): envelope==endpoints
     p2 = build_pens(norm2, fr2)[0]
     assert p2.env_high_norm_idxs == (3,) and p2.has_inside_extreme is False
+    # CR-004 P2: interior high EXCEEDING both endpoint prices, repeated twice
+    # (endpoints 9 -> 15, interior bars high 16.0 twice) and interior low
+    # below both endpoints, repeated twice. Endpoint interval must stay
+    # [9,15] while envelope provenance keeps ALL attaining indices.
+    norm3 = [NormBar(11, 9, 0, 0), NormBar(16.0, 12, 1, 1), NormBar(16.0, 7.5, 2, 2),
+             NormBar(14, 7.5, 3, 3), NormBar(15, 14, 4, 4)]
+    fr3 = [Fractal("bottom", 9, 0, 0, 0), Fractal("top", 15, 4, 4, 4)]
+    p3 = build_pens(norm3, fr3)[0]
+    assert p3.direction == "up" and p3.high == 15 and p3.low == 9  # endpoint unchanged
+    assert p3.envelope_high == 16.0 and p3.envelope_low == 7.5
+    assert p3.env_high_norm_idxs == (1, 2)  # both repeated interior highs
+    assert p3.env_low_norm_idxs == (2, 3)   # both repeated interior lows
+    assert p3.has_inside_extreme is True

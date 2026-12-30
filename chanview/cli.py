@@ -72,7 +72,8 @@ def main(argv=None):
 def _to_json(a,bars,source):
     return {"source":source,"rules":a.rules,"bars":len(bars),
       "time_range":[bars[0].time,bars[-1].time],
-      "counts":{"norm":len(a.norm),"fractals":len(a.fractals),"pens":len(a.pens),"segments":len(a.segments),"centers":len(a.centers),"signals":len(a.signals)},
+      "counts":{"norm":len(a.norm),"fractals":len(a.fractals),"pens":len(a.pens),"segments":len(a.segments),"centers":len(a.centers),"signals":len(a.signals),"gate_skipped":len(getattr(a,"gate_skipped",[]))},
+      "gate_skipped":[{"pen_start":g["pen_start"],"direction":g["direction"],"common_low":g["common_low"],"common_high":g["common_high"]} for g in getattr(a,"gate_skipped",[])],
       "issues":a.issues,
       "bars_data":[{"i":b.index,"time":b.time,"open":b.open,"high":b.high,"low":b.low,"close":b.close,"volume":b.volume,"closed":getattr(b,"closed",True)} for b in bars],
       "norm":[{"high":n.high,"low":n.low,"start":n.start_idx,"end":n.end_idx} for n in a.norm],

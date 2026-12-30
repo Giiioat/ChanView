@@ -1,0 +1,51 @@
+[
+ [
+  "sample600",
+  19,
+  18,
+  3,
+  7,
+  13,
+  12,
+  2,
+  1,
+  4,
+  {
+   "pan_divergence_top": 3,
+   "pan_divergence_bottom": 1
+  },
+  false
+ ],
+ [
+  "daily",
+  9,
+  7,
+  1,
+  0,
+  7,
+  6,
+  1,
+  0,
+  0,
+  {},
+  false
+ ],
+ [
+  "30m",
+  65,
+  64,
+  13,
+  32,
+  45,
+  43,
+  7,
+  6,
+  16,
+  {
+   "pan_divergence_bottom": 4,
+   "pan_divergence_top": 2,
+   "buy3": 10
+  },
+  false
+ ]
+]
