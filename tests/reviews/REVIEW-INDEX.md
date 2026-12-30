@@ -7,7 +7,7 @@
 
 | Review | Reviewer report | Supplemental record | Reviewed code commit | Notes |
 |---|---|---|---|---|
-| CR-000 | [Initial static review](CR-000-initial-static-review.md) | [First re-check errata](CR-000-errata.md); [Second re-check correction](CR-000-recheck-2.md) | `889e368749d090220d61fd9807827f2d32dae910` | Static review; no tests run |
+| CR-000 | [Initial static review](CR-000-initial-static-review.md) | [First re-check errata](CR-000-errata.md); [Second re-check correction](CR-000-recheck-2.md); [Third re-check finding](CR-000-recheck-3.md) | `889e368749d090220d61fd9807827f2d32dae910` | Static review; no tests run |
 
 ## Current Finding status
 
@@ -20,7 +20,7 @@ These are review assessments, not claims that Opus has implemented or verified f
 | CR-003 | P1 | Needs Verification | Independently audit the direct shortcut in `build_segments()` and the shortcut in `_reverse_confirm()`; distinguish old-segment termination from new-segment establishment. |
 | CR-004 | P2 | Confirmed / Open | Replace or remove the no-op Bar open-price check and define validation ownership. |
 | CR-005 | P1 | Suspected / Open | Specify whether higher-consolidation state is active-span-only or persistent historical posture, then test before/during/after. |
-| CR-006 | P1 | Coverage Gap / Open | Add deterministic tests for qualification, damage/termination/establishment, MIDDLE_PEN, CASE_1/CASE_2, mirrored and pending-prefix cases. |
+| CR-006 | P1 | Coverage Gap / Open | Add deterministic tests for qualification, damage/termination/establishment, MIDDLE_PEN, CASE_1/CASE_2, mirrored and pending-prefix cases. |\n| CR-007 | P1 | Confirmed / Open | Feature-sequence element intervals must use the actual high/low envelope of all normalized bars covered by each pen; preserve repeated-extreme provenance. |
 
 ## Review protocol
 
@@ -33,4 +33,4 @@ These are review assessments, not claims that Opus has implemented or verified f
 
 ## Validation boundary
 
-CR-000 and its two supplemental re-check documents are static reviews. No project code was changed and no tests were run during those reviews.
+CR-000 and its three supplemental re-check documents are static reviews. No project code was changed and no tests were run during those reviews.
