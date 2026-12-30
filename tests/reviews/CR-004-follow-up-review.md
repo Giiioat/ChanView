@@ -1,201 +1,196 @@
-# ChanView Follow-up Review (CR-004)
+# ChanView 原文依据代码审查（CR-004 修订版）
 
 > Review date: 2026-12-30  
-> Repository: `Giiioat/ChanView`  
-> Branch: `develop`  
-> Code-under-review commit: `7b783402ef808998f59d78e50168c7e1f5fc678e`  
-> Review-artifact HEAD at review start: `7b783402ef808998f59d78e50168c7e1f5fc678e`  
-> Review type: follow-up review of the implementation response to CR-003  
-> Source-code changes by reviewer: none
+> Repository: Giiioat/ChanView  
+> Branch: develop  
+> Code-under-review commit: 7b783402ef808998f59d78e50168c7e1f5fc678e  
+> Review-artifact HEAD at review start: 99b68c787e78de48775d7e14ea8d55a18e2f9afb  
+> Review type: source-text-based follow-up review of CR-003  
+> Review standard: original 《教你炒股票》 text only  
+> Source-code changes by reviewer: none  
+>
+> **Revision notice:** At the user's explicit instruction, this file replaces the previous contents of CR-004. The previous version mixed project agreements and provisional engineering decisions into the review criteria. Those theory judgments are withdrawn. This report does not use the previous baseline, implementation comments, user rulings, or engineering plans as normative theory evidence.
 
 ## 1. Scope and conclusion
 
-This review examines commit `7b783402ef808998f59d78e50168c7e1f5fc678e`, the implementation follow-up to the consolidated CR-003 review. The review is bound to the exact commit above. At review start, GitHub's `refs/heads/develop` resolved to the same SHA.
+This review is deliberately narrow. It examines only the two third-pen shortcut paths involved in segment termination:
 
-**High-level conclusion:** the commit makes the two third-pen shortcut paths explicitly distinguishable, adds deterministic characterization tests for their current behavior, records skipped overlap-gate candidates in the `Analysis` object, and adds repeated-extreme provenance indices to `Pen`. These are meaningful evidence and observability improvements. They do not settle the Lesson-71 interpretation or prove that either shortcut is the correct rule. No finding is promoted to Fixed/Verified because reviewer-run tests were not executed.
+- chanview/engine.py::_reverse_confirm() (Path A)
+- the direct third-pen shortcut inside chanview/engine.py::build_segments() (Path B)
+- the characterization fixtures in tests/test_cr003.py
 
-The most important remaining issue is still CR-003: Path A and Path B have different anchors and can produce different confirmation times, while the governing source interpretation and pen-ownership semantics remain unresolved. The new tests lock the implementation's current behavior; they do not prove its theoretical correctness.
+The reviewed implementation is fixed at commit 7b783402ef808998f59d78e50168c7e1f5fc678e. The two later commits visible at review start changed review documentation only; the comparison from the code-under-review commit to the review-artifact HEAD reports only CR-004-follow-up-review.md and REVIEW-INDEX.md, with no product source or test changes.
 
-## 2. Repository reconstruction
+**Conclusion: CR-003 is no longer merely an unresolved difference between two implementations. The original Lesson-71 text defines the third-pen shortcut as a special case in which the first pen from the turning point itself breaks the prior segment. The current code applies that shortcut without enforcing this precondition in either path. The existing divergence fixture exercises precisely a later-breaking-pen case, yet both shortcuts confirm the old segment by third-pen comparison. This is a source-backed implementation mismatch.**
 
-### 2.1 Exact repository state
+Finding CR-003 is therefore reassessed from Open / Needs Verification to **Confirmed (P1)** for the over-broad application of the Lesson-71 third-pen shortcut. This conclusion is limited to that mismatch; it does not claim that every other part of segment construction is correct or incorrect.
 
-- Resolved `refs/heads/develop` via GitHub: `7b783402ef808998f59d78e50168c7e1f5fc678e`.
-- The latest commit search also returned this SHA as the newest commit.
-- Compared `79ff1b5b6ac76ed51b93aad55822f7e878674e1d` to the target: target is one commit ahead, zero commits behind.
-- Target commit message: `fix(reviews): CR-003 裁决落地 — 两路第三笔表征/包络溯源/门跳过可见`.
+## 2. Source material checked
 
-### 2.2 Governing documents and prior records re-read
+The repository's docs/缠论核心笔记-教你炒股票108.md is a secondary summary, not the original course text, and was not used as the normative basis for this finding. The repository search did not locate the original PDF. The following online archives reproduce the original course text; Lesson 71's archive states that it cleans the page wrapper while leaving the body wording unchanged.
 
-- `tests/reviews/REVIEW-PROTOCOL.md`
-- `tests/reviews/REVIEW-BASELINE.md`
-- `tests/reviews/REVIEW-INDEX.md`
-- `tests/reviews/CR-000-consolidated-review.md`
-- `tests/reviews/CR-000-response.md`
-- `tests/reviews/CR-001-recheck-0fa5497.md`
-- `tests/reviews/CR-002-correction-and-self-review.md`
-- `tests/reviews/CR-003-consolidated-re-review.md`
-- `tests/reviews/CR-003-response.md`
-- `specs/chan108-v1.md`
+1. [Lesson 65 — 再说说分型、笔、线段](https://eczsc.com/originals/65)
+2. [Lesson 67 — 线段的划分标准](https://eczsc.com/originals/67)
+3. [Lesson 71 — 线段划分标准的再分辨](https://eczsc.com/originals/71)
+4. [Lesson 72 — 本 ID 已有课程的再梳理](https://eczsc.com/originals/72), used to verify that Lesson 67's feature-sequence definition is the later precise formulation.
+5. [Lesson 71 text archive with readable line structure](https://furleader.cn/chanlun108/lesson-071.html), cross-checked against the Lesson-71 archive above.
 
-The protocol and baseline remain controlling. In particular:
-- SEGMENT-V1's first-three-pen qualification is positive-length common overlap, using endpoint-based `Pen.high/low`.
-- Failed candidates advance to the next same-direction candidate at `start + 2`; this is a confirmed project/engineering decision, not a claim of verbatim original theory.
-- Endpoint interval, diagnostic envelope, and provenance indices are separate concepts.
-- In the Lesson-71 special case, the first reverse-direction pen that directly breaks the old segment is provisionally `MIDDLE_PEN` and is not assigned to either segment's feature sequence.
-- Break occurrence, old-segment termination confirmation, and new-segment establishment must remain distinct.
-- A response report and its reported local test result are not independent reviewer verification.
+**Evidence limitation:** I verified the archived original lesson text, not a scan or the original PDF file itself. The report does not claim PDF-page verification. The source links above are the evidence basis.
 
-### 2.3 Changes since the previous review-artifact HEAD
+## 3. Relevant original-text rules
 
-The previous review-artifact HEAD was `79ff1b5b6ac76ed51b93aad55822f7e878674e1d`. The target is one commit later. The compare result identifies exactly five changed files:
+### 3.1 Lesson 65: initial segment structure and pen-break description
 
-| File | Change |
-|---|---:|
-| `chanview/engine.py` | +32 / -4 |
-| `chanview/models.py` | +6 |
-| `specs/chan108-v1.md` | +2 / -1 |
-| `tests/reviews/CR-003-response.md` | +118 |
-| `tests/test_cr003.py` | +191 |
+Lesson 65 says a segment has at least three pens and that its first three pens must overlap. It also gives an earlier pen-break description using the endpoint-fractal sequence. This is useful background, but Lesson 67 later supplies the precise feature-sequence termination definition.
 
-This commit includes source, model, specification, response-document, and test changes. It is not documentation-only. The response reports 53/53 tests passing via an implementation-side function-style runner; that claim is recorded as Opus/implementation evidence only and was not independently reproduced here.
+Lesson 72 explicitly explains that the earlier formulation was not yet precise and that Lesson 67's feature-sequence definition is the precise basis for subsequent segment division. Therefore, this review does not use the earlier Lesson-65 wording to bypass the Lesson-67 / Lesson-71 conditions.
 
-## 3. Findings summary
+Source: [Lesson 65](https://eczsc.com/originals/65); [Lesson 72](https://eczsc.com/originals/72).
 
-Finding IDs are retained from the existing ledger; they are not renumbered or split.
+### 3.2 Lesson 67: the general feature-sequence termination rule
 
-| Finding | Severity | Status after this review | Evidence delta / disposition |
-|---|---:|---|---|
-| CR-001 | P0 | Candidate implementation; runtime unverified | New `gate_skipped` diagnostic records disqualified candidate starts and common intervals. Static change is present; no reviewer-run execution or external serialization audit. The approved `start + 2` rule is unchanged. |
-| CR-002 | P1 | Candidate implementation; runtime unverified | No relevant code change in this commit. Prior static assessment retained. |
-| CR-003 | P1 | Open / Needs Verification | Both paths now have explicit anchors and characterization fixtures, including a mirrored divergence fixture. Their different confirmation times are demonstrated by assertions, but the Lesson-71 rule, candidate ownership, and MIDDLE_PEN relationship remain unresolved. |
-| CR-004 | P2 | Candidate implementation; runtime unverified | No relevant code change in this commit. Prior static assessment retained. |
-| CR-005 | P1 | Candidate implementation; runtime unverified | No relevant code change in this commit. Prior static assessment retained. |
-| CR-006 | P1 | Coverage Gap / Open | Coverage improves for pending/abort characterization, CASE_1 in both directions, gate visibility, and repeated low-extreme provenance. CASE_2 mirrored coverage, pending-prefix/downstream exclusion, and stronger MIDDLE_PEN/third-pen ownership assertions remain absent. |
-| CR-007 | P1 | Static implementation alignment; runtime/test coverage incomplete | `Pen` now stores all normalized-bar indices attaining each envelope extreme, and `build_pens()` populates them. The deterministic fixture proves repeated low-extreme indices, but does not prove repeated interior high-extreme indices; its second subcase is not an interior-high-extreme case despite its comment. |
+For an upward segment, the feature sequence is formed by the downward pens; for a downward segment, it is formed by the upward pens. Each feature element is treated like a K-line, and inclusion is processed to obtain the standard feature sequence.
 
-No finding is marked Fixed or Verified in this report.
+The general termination rule requires a fractal in the standard feature sequence:
 
-## 4. Detailed reassessment
+- Case 1: if the first and second elements of the relevant fractal have no feature-sequence gap, the old segment ends at that fractal extreme.
+- Case 2: if they have a gap, the feature sequence starting from the fractal extreme in the opposite direction must itself produce the corresponding fractal before the old segment ends.
+- Lesson 67 expressly says that the later feature sequence does not have to close the earlier gap; a fractal in that later sequence is sufficient.
 
-### 4.1 CR-003 — Path A and Path B are now characterized, not adjudicated
+The important point for this review is that the general route is a feature-sequence/fractal test. The third-pen shortcut is not a replacement for this general rule in every case where some later pen breaks the old segment.
 
-**Rule category:** unresolved theory/project interpretation, constrained by the confirmed project contract in Baseline §3.3.  
-**Code:** `chanview/engine.py`, `_reverse_confirm()` and the direct pen-break shortcut inside `build_segments()`.  
-**Tests:** `tests/test_cr003.py`, especially `test_cr003_path_b_anchor_first_breaking_pen_diverges()` and `test_cr003_paths_coincide_when_first_reverse_pen_breaks()`.
+Source: [Lesson 67, especially the definition and the two cases](https://eczsc.com/originals/67).
 
-The code now documents two different anchors:
+### 3.3 Lesson 71: the third-pen rule has a specific precondition
 
-- **Path A:** `_reverse_confirm(pens, turn_pen, old_dir)` compares `turn_pen + 1` with `turn_pen + 3`.
-- **Path B:** the direct pen-break branch compares the first breaking reverse pen `k` with `k + 2`. This branch is evaluated before the fallback call to `_reverse_confirm()`.
+Lesson 71 distinguishes two situations according to which pen first breaks the old segment:
 
-The synthetic Path-B divergence fixture uses `turn_pen = 4` and first breaking pen `k = 7`. The test asserts:
-- Path A would confirm at pen 7, whose end-confirm index is 79.
-- Path B confirms at pen 9, whose end-confirm index is 99.
-- `build_segments()` uses the Path-B result (99) in this fixture.
-- The fixture is mirrored by price negation for the opposite direction.
+1. **The earliest breaking pen is not the first pen from the turning point.** The feature-sequence fractal structure can still be established. Lesson 71 explains that a gap exists between the last feature element before the turning point and the first feature element after it; the later breaking pen is not treated as an arbitrary new anchor for the third-pen shortcut. The general Lesson-67 feature-sequence test remains relevant.
+2. **The earliest breaking pen is the first pen from the turning point.** This pen is described as an intermediate region: it belongs neither to the previous segment's feature sequence nor to the next segment's feature sequence. If it extends into three pens and the third pen breaks the first pen's ending point, the new segment is established and the old segment ends.
 
-The coincidence fixture asserts that when the first reverse pen is also the first breaking pen (`k == turn_pen + 1`), the two routes share the same confirmation index. These assertions are appropriate characterization evidence for the code paths and the current branch precedence.
+Lesson 71 also discusses the ambiguous case where the third pen remains entirely inside the first pen's range. The eventual outcome depends on which boundary is broken first: breaking the first pen's ending point establishes the new segment; breaking its starting point means the old segment continues and no new segment has appeared.
 
-However, this evidence does **not** establish which anchor the Lesson-71 rule requires. The specification itself records that the anchors are intentionally left unchanged pending source-text review. The Path-B branch counts `k` as the first member of its `k, k+2` comparison, while the baseline's MIDDLE_PEN contract says the first directly breaking reverse pen is not assigned to either segment's feature sequence. Whether this use as a third-pen-rule counting anchor is permitted, or violates the intended ownership boundary, remains an open semantic question. The implementation comment correctly records the tension; it does not resolve it.
+This is the decisive distinction. The quoted third-pen condition is conditional on **the first pen from the turning point being the pen that breaks the old segment**. It does not authorize re-anchoring the same shortcut at whichever later pen happens to break the old segment.
 
-The response's original divergence example was corrected: the earlier fixture actually reached a feature-fractal confirmation at pen 5, so it did not isolate Path B. The new `_pathb_up()` fixture is a distinct, more appropriate characterization case. This is a positive correction to the test evidence, not a resolution of the theory question.
+Sources: [Lesson 71](https://eczsc.com/originals/71), [readable Lesson-71 text, lines 19–51 and 76–81](https://furleader.cn/chanlun108/lesson-071.html).
 
-**Disposition:** retain CR-003 as Open / Needs Verification. Next evidence required: reopen the relevant Lesson-71 source passage and derive the exact turning-point, first-breaking-pen, counting, and confirmation semantics before changing either anchor. Any resulting implementation change must preserve mirrored tests and explicitly distinguish break occurrence, old-segment termination, and new-segment establishment.
+## 4. Code trace and mismatch
 
-### 4.2 CR-006 — coverage improved but material gaps remain
+### 4.1 Path A: _reverse_confirm()
 
-**Rule category:** test-coverage and lifecycle contract; not by itself proof of an implementation defect.  
-**Tests:** `tests/test_cr003.py`.
+At the reviewed commit, Path A:
 
-New coverage inspected:
+1. Sets p1 = pens[turn_pen + 1].
+2. Sets p3 = pens[turn_pen + 3].
+3. If both are reverse-direction pens and the third pen's endpoint breaks the first pen's endpoint, immediately returns ("confirmed", turn_pen + 3).
+4. It performs this shortcut before entering the general feature-sequence scan.
 
-- A pending/no-confirmation fixture asserts that a detected break without subsequent confirmation leaves the old segment unconfirmed.
-- An abort fixture asserts that an old-direction new extreme aborts the reverse confirmation and the old segment remains an unconfirmed tail.
-- CASE_1/no-gap feature-fractal behavior is tested in both directions.
-- The MIDDLE_PEN characterization asserts that the old segment ends before the first breaking pen and that the next segment's pen range begins at that pen.
-- Gate-skip diagnostic visibility is tested with a synthetic disqualified candidate.
-- A deterministic `build_pens()` fixture verifies a repeated interior low extreme and both corresponding normalized-bar indices.
+The shortcut does not establish that p1 is itself the earliest pen that breaks the old segment. Consequently, it can invoke the Lesson-71 special case even when the first pen after the turning point does not break the old segment and the first breaking pen occurs later.
 
-These are useful additions, but their actual assertions are narrower than some comments and response wording suggest:
+### 4.2 Path B: direct shortcut in build_segments()
 
-1. The MIDDLE_PEN test checks segment range boundaries. It does not directly inspect feature-sequence element construction or prove the exact ownership semantics of the Path-B third-pen comparison. The implementation path can be traced statically: the breaking branch runs before appending the current pen to the old segment's `elems`; the new segment starts at `tp + 1`. But the Path-B shortcut separately counts `k` as the first item in its direct comparison. The unresolved distinction must remain explicit.
-2. The pending fixture checks the segment's `confirmed=False` flag. It does not itself call `build_centers()` or `build_signals()` to prove that the pending segment is excluded from downstream centers/signals. The inspected `build_centers()` code drops an unconfirmed tail before center construction, but downstream signal exclusion is not established by this test.
-3. CASE_1 is tested in both directions; a corresponding CASE_2 gap-confirmation fixture in both directions is not present.
-4. The envelope fixture proves repeated low-extreme provenance `(2, 3)`, but the high-extreme provenance is only `(0,)` at an endpoint. The second subcase's comment says “interior high exceeding endpoint, repeated”, but its data has interior highs 13.5 below the endpoint high 15; the asserted high index `(3,)` is the endpoint. It therefore does not test repeated interior high provenance.
-5. The tests do not provide a complete prefix-by-prefix pending lifecycle proof for the new Path-A/Path-B behavior.
+At the reviewed commit, when an opposite-direction pen k breaks the threshold and the candidate turn is tp, Path B:
 
-**Disposition:** keep CR-006 as Coverage Gap / Open. The new tests close some previously identified gaps, but not all. Add a mirrored CASE_2 fixture, explicit pending downstream-exclusion assertions, a repeated interior-high provenance fixture, and a direct test that makes the Path-B/MIDDLE_PEN counting distinction observable without presuming its correctness.
+1. Uses the current breaking pen pens[k] as its first pen.
+2. Compares it with pens[k+2].
+3. Confirms if the latter endpoint breaks the former endpoint.
+4. Does this without requiring k == tp + 1.
 
-### 4.3 CR-007 — provenance fields are added and populated by static inspection
+This changes the anchor from the first pen after the turning point to any later breaking pen. Lesson 71 does not state this generalized rule.
 
-**Rule category:** confirmed project decision in Baseline §3.2 and specification §4.  
-**Code:** `chanview/models.py`, `Pen.env_high_norm_idxs` / `env_low_norm_idxs`; `chanview/engine.py`, `build_pens()`.  
-**Test:** `test_cr007_build_pens_synthetic_envelope_repeated_extremes()`.
+If Path B does not confirm, the code calls Path A. Thus, even if Path B's later anchor were not taken, Path A can still apply the same special shortcut without checking the first-pen-breaking precondition.
 
-The model adds tuple fields for all normalized-bar indices attaining the diagnostic high and low envelope values. `build_pens()` computes the envelope over the inclusive covered slice and collects every index whose value equals the computed maximum/minimum. The implementation uses endpoint-based `Pen.high/low` separately; the new provenance fields do not feed structural decisions in the inspected path. This matches the approved separation of structural interval, diagnostic envelope, and provenance.
+### 4.3 Existing divergence fixture is a concrete counterexample
 
-The test's first fixture establishes repeated interior low provenance at indices 2 and 3, while the high extreme is at endpoint index 0. This is valid evidence for repeated-low preservation. The second fixture does not cover an interior high extreme: the endpoint high 15 exceeds the interior highs 13.5. Therefore the symmetric high-provenance branch is supported by static code inspection but not by the claimed test case.
+The fixture _pathb_up() in tests/test_cr003.py uses:
 
-No consumer audit beyond the inspected engine/model/spec path is claimed complete. In particular, the existence of fields on the `Analysis` object does not, by itself, establish that every external/API serialization path exposes them.
+- turning-point pen: turn_pen = 4
+- first pen after the turning point: turn_pen + 1 = 5
+- earliest breaking pen: k = 7
 
-**Disposition:** the code change is statically aligned with the project provenance requirement. Keep runtime verification outstanding and retain the specific high-extreme fixture gap under CR-006. Do not treat diagnostic provenance as structural interval data.
+Pen 5 does not break the old segment's threshold; pen 7 is the first breaking pen. Therefore, this is the Lesson-71 situation where the earliest breaking pen is **not** the first pen from the turning point.
 
-### 4.4 CR-001 — skipped-candidate diagnostic
+Nevertheless, the current test asserts:
 
-**Rule category:** confirmed SEGMENT-V1 project decision in Baseline §3.1 and specification §5.  
-**Code:** `build_segments(pens, skip_log=None)`; `Analysis.gate_skipped`; `analyze()`.
+- Path A returns confirmation at pen 7 (confirmation index 79), because pen 7 breaks pen 5's endpoint.
+- Path B confirms at pen 9 (confirmation index 99), because it re-anchors the third-pen comparison at pen 7.
+- build_segments() uses Path B's later confirmation.
 
-On a failed first-three-overlap gate, the code appends the candidate start, direction, and common interval to the optional `skip_log`. The top-level `analyze()` creates a list, passes it to `build_segments()`, and stores it on the returned `Analysis` object. The candidate advancement itself remains `start += 2`; no change to the approved rule was made.
+The mirrored fixture exercises the opposite direction and preserves the same behavior.
 
-This improves in-memory diagnostic observability. The new test asserts the expected log entry for one synthetic disqualified candidate and checks that entries from a sample analysis are well-formed. It does not independently run the test or establish how all API/UI serialization paths expose the new field.
+These tests are characterization tests: they prove what the implementation currently does. They do not prove that either result is supported by the theory. When compared with Lesson 71, the fixture instead demonstrates that both shortcut routes are being used outside the special case's stated precondition. For this input, the code should proceed through the applicable Lesson-67 feature-sequence logic rather than confirm through either third-pen shortcut.
 
-**Disposition:** static improvement accepted as an implementation observation; no status upgrade for CR-001. Runtime behavior and downstream exposure remain unverified.
+## 5. Finding reassessment
 
-### 4.5 CR-002, CR-004, and CR-005
+| Finding | Severity | Previous status | Revised status | Evidence delta |
+|---|---:|---|---|---|
+| CR-003 | P1 | Open / Needs Verification | **Confirmed** | Direct Lesson-71 text distinguishes earliest break at the first post-turn pen from a later breaking pen. The current Path A and Path B shortcuts do not enforce that distinction; the existing turn=4, k=7 fixture demonstrates the out-of-condition confirmation. |
 
-No relevant source changes for these findings are included in this commit. Their prior assessments remain unchanged. The implementation-side 53-test report does not substitute for independent execution, and no finding is marked Verified.
+### CR-003 — Third-pen shortcut is applied outside the Lesson-71 special case
 
-## 5. Test and execution record
+**Rule basis:** Original Lesson 71, read together with Lesson 67's general feature-sequence termination rule.
 
-- Reviewer-run tests: **none**.
+**Mismatch:** Both shortcuts use the third-pen endpoint comparison without first establishing that the first pen from the turning point is the earliest pen that breaks the old segment. Path B additionally treats any later breaking pen k as the first pen of the special three-pen pattern.
+
+**Required correction criterion (theory-level, not an implementation prescription):**
+
+- The Lesson-71 third-pen shortcut may only be used when the first pen from the turning point is itself the earliest pen that breaks the old segment.
+- When the earliest breaking pen is later than the first pen from the turning point, do not re-anchor the Lesson-71 third-pen shortcut at that later pen. Apply the relevant Lesson-67 feature-sequence/fractal analysis.
+- Preserve the Lesson-71 intermediate-region distinction for the special first-pen-breaking case.
+- Do not infer from the occurrence of a pen break alone that the old segment has terminated or that a new segment has been established; apply the relevant confirmation condition.
+
+This finding does not prescribe a particular function signature, state enum, data structure, or candidate-advancement strategy. Those are implementation decisions, not original-text rules.
+
+## 6. Explicit exclusions
+
+The following are not adjudicated in this report and must not be read as accepted theory rules:
+
+- The project's first-three-pen positive-overlap qualification details beyond what is stated in Lesson 65.
+- The start + 2 candidate-advancement convention.
+- Endpoint-based Pen.high/low, diagnostic envelopes, and provenance indices.
+- A structured MIDDLE_PEN engineering state or its exact data-model representation.
+- gate_skipped diagnostics.
+- Other findings CR-001, CR-002, CR-004, CR-005, CR-006, and CR-007.
+
+They are outside this source-only review's scope. Prior project agreements and provisional rulings were not used to decide CR-003.
+
+## 7. Verification record and limitations
+
+- Exact code-under-review commit: 7b783402ef808998f59d78e50168c7e1f5fc678e.
+- Reviewer-run tests: **not run**.
 - Exact test command executed by reviewer: **none**.
-- Implementation/Opus report: **53/53 passed** using a local function-style runner, reportedly because pytest was unavailable. This is not independently reproduced evidence.
-- CI evidence: no CI run was established in this review.
-- Static evidence: exact commit source, test, specification, baseline, protocol, index, and response files were fetched from GitHub.
-- Source files modified by reviewer: **none**.
+- The existing tests/test_cr003.py assertions were inspected statically; they were not executed.
+- CI evidence: no CI run was independently established.
+- Source evidence: archived original Lesson 65, Lesson 67, Lesson 71, and Lesson 72 text was checked. The original PDF scan was not available in the repository or the searched personal files.
+- Product/source code modified by reviewer: **none**.
+- Review documentation changed: this report and the living review index only.
 
-## 6. Three-pass reviewer self-audit
+## 8. Self-audit
 
-### Pass A — Rule and scope
+### Pass A — Source and rule scope
 
-- Re-read the Protocol, Baseline, current Index, normative specification, CR-000 response, prior immutable reports, and matching CR-003 response.
-- Kept the confirmed candidate-advancement and endpoint-interval decisions separate from unresolved Lesson-71 semantics.
-- Did not promote implementation comments or characterization tests into theory rules.
+- Used original lesson text as the theory criterion.
+- Treated Lesson 67 as the precise general feature-sequence rule, consistent with Lesson 72's clarification.
+- Kept Lesson 71's first-pen-breaking special case separate from the later-breaking-pen situation.
+- Did not use the baseline, prior user rulings, code comments, or engineering plans as normative theory evidence.
 
-### Pass B — Code and execution
+### Pass B — Code and test trace
 
-- Traced both third-pen shortcut paths and their branch order at the exact target commit.
-- Inspected the actual assertions in all ten new test functions.
-- Checked the new provenance population and gate-skip logging paths.
-- Did not run tests; no runtime verification is claimed.
-- Did not claim a complete audit of external/API serialization consumers.
+- Traced Path A's turn_pen + 1 / turn_pen + 3 comparison.
+- Traced Path B's k / k + 2 comparison and its precedence over Path A.
+- Inspected the actual _pathb_up() fixture and its assertions, including the mirrored direction.
+- Did not execute tests; no runtime claim is made.
 
-### Pass C — Consistency, falsifiability, and prior-conclusion audit
+### Pass C — Falsifiability and consistency
 
-- Compared this commit against the previous review-artifact HEAD and identified all five changed files.
-- Checked the implementation response against the actual code and tests.
-- Confirmed the correction of the earlier Path-A fixture, while retaining the semantic question about Path B.
-- Challenged the test comments against their data, identifying that the second envelope subcase is not an interior-high-extreme case.
-- Preserved stable Finding IDs and did not change status without independent evidence.
+- The finding would be falsified if the original text authorized re-anchoring the special third-pen rule at any later breaking pen, or authorized its use when the first post-turn pen did not break the old segment. The checked Lesson-71 passage states the opposite distinction.
+- The conclusion is limited to the shortcut precondition mismatch; it does not claim the complete Lesson-67 fallback implementation has been proven correct.
+- The prior CR-004 report's theory conclusions based on project agreements are withdrawn rather than carried forward.
 
-## 7. Final disposition and next actions
+## 9. Final disposition
 
-1. Keep CR-003 Open / Needs Verification until Lesson-71 source semantics and Path-B/MIDDLE_PEN counting are resolved.
-2. Keep CR-006 Coverage Gap / Open; add mirrored CASE_2, pending downstream-exclusion, repeated interior-high provenance, and explicit Path-B ownership tests.
-3. Keep CR-007 statically aligned but runtime-unverified; run the deterministic provenance tests in a reproducible environment.
-4. Keep CR-001's approved `start + 2` candidate advancement unchanged; `gate_skipped` is a useful diagnostic addition, not proof of runtime/API exposure.
-5. Independently run the targeted and full test suites and record exact commands/results before changing any Finding to Fixed/Verified.
-6. Preserve this report as immutable history and update only the living Index with this evidence delta.
+**CR-003: Confirmed (P1), source-backed.**
 
-**Final status:** no finding is marked Fixed/Verified; no tests were run by the reviewer; no source code was changed by the reviewer.
+The next implementation response should address the two shortcut paths against the precondition above, add tests distinguishing (a) the first post-turn pen breaking immediately and (b) a later pen being the first breaker, and demonstrate that the latter follows the Lesson-67 feature-sequence route. The reviewer must then independently inspect the changed code and tests before any fix is marked Verified.
+
+No product code was changed and no tests were run in this review.
