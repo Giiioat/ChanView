@@ -113,9 +113,11 @@ def build_pens(norm: list[NormBar], fractals: list[Fractal]) -> list[Pen]:
         covered = norm[a.norm_idx:b.norm_idx+1] if 0 <= a.norm_idx <= b.norm_idx < len(norm) else []
         env_high = max((x.high for x in covered), default=0.0)
         env_low = min((x.low for x in covered), default=0.0)
+        hi_idxs = tuple(a.norm_idx + j for j, x in enumerate(covered) if x.high == env_high)
+        lo_idxs = tuple(a.norm_idx + j for j, x in enumerate(covered) if x.low == env_low)
         pens.append(Pen(direction, i, a.price, b.price,
                         a.chart_idx, b.chart_idx, a.confirm_idx, b.confirm_idx,
-                        a.norm_idx, b.norm_idx, env_high, env_low))
+                        a.norm_idx, b.norm_idx, env_high, env_low, hi_idxs, lo_idxs))
     return pens
 
 # ---------------------------------------------------------------- segments
@@ -169,6 +171,11 @@ def _reverse_confirm(pens, turn_pen: int, old_dir: str):
     status in {'confirmed','abort','undecided'}."""
     rev_dir = "down" if old_dir == "up" else "up"
     extreme = pens[turn_pen].end_price
+    # CR-003 Path A (characterized 2026-12-30, user ruling: characterize-first,
+    # no anchor change before Lesson-71 source check): anchored at turn_pen.
+    # Compares reverse pens turn+1 vs turn+3; confirms old segment ends at
+    # turn_pen. Differs from Path B (build_segments direct shortcut anchored
+    # at the first breaking pen k) whenever k != turn_pen+1.
     # 71课第三笔规则: 反向第一笔延伸三笔后, 第三笔(反向)破第一笔结束点 -> 新线段必成立, 旧段在turn_pen结束
     if turn_pen + 3 < len(pens):
         p1, p3 = pens[turn_pen + 1], pens[turn_pen + 3]
@@ -203,7 +210,7 @@ def _first_three_overlap(pens, start: int) -> bool:
     return max(p.low for p in trio) < min(p.high for p in trio)
 
 
-def build_segments(pens: list[Pen]) -> list[Segment]:
+def build_segments(pens: list[Pen], skip_log: list = None) -> list[Segment]:
     """线段划分 (chan108.v1: 65 simplified break + 67 feature cases + 71 third-pen rule).
     Scan per candidate segment:
     (1) Pen-break first: an opposite pen whose end passes the segment
@@ -229,6 +236,14 @@ def build_segments(pens: list[Pen]) -> list[Segment]:
             # (parity-derived advancement, not a blind guess). Skipped pens
             # form no segment; already-emitted prior segments are unaffected
             # (failure here neither terminates nor continues them).
+            if skip_log is not None:
+                trio = pens[start:start+3]
+                skip_log.append({
+                    "pen_start": start,
+                    "direction": pens[start].direction,
+                    "common_low": max(p.low for p in trio),
+                    "common_high": min(p.high for p in trio),
+                })
             start += 2
             continue
         d = pens[start].direction
@@ -260,6 +275,13 @@ def build_segments(pens: list[Pen]) -> list[Segment]:
             broke = (d == "up" and p.end_price < threshold) or (d == "down" and p.end_price > threshold)
             if broke and extreme_pen >= start + 2:
                 tp = extreme_pen
+                # CR-003 Path B (characterized 2026-12-30, user ruling:
+                # characterize-first, no anchor change before Lesson-71 source
+                # check): anchored at the first breaking pen k, compares k vs
+                # k+2. Coincides with Path A only when k == tp+1; otherwise
+                # confirm times diverge (see tests/test_cr003.py). Known
+                # tension with MIDDLE_PEN concept (first breaking pen counts
+                # as new-sequence first pen here) - recorded, not yet resolved.
                 # third-pen shortcut (71课)
                 confirmed_at = None
                 if k + 2 < n and pens[k+2].direction == opp:
@@ -500,16 +522,22 @@ class Analysis:
     issues: list
     higher_centers: list = field(default_factory=list)
     rules: str = RULES_VERSION
+    # CR-001 visibility (CR-003-response P1-3): candidates skipped by the
+    # first-three-overlap gate, as dicts with pen_start/direction/common
+    # interval. Empty when no candidate was disqualified.
+    gate_skipped: list = field(default_factory=list)
 
 def analyze(bars: list[Bar]) -> Analysis:
     norm = normalize_bars(bars)
     fr = find_fractals(norm)
     pens = build_pens(norm, fr)
-    segs = build_segments(pens)
+    gate_skipped: list = []
+    segs = build_segments(pens, skip_log=gate_skipped)
     centers = build_centers(segs)
     higher_centers = build_higher_centers(centers)
     trends = trend_types(segs, centers, higher_centers)
     from .signals import build_signals
     signals = build_signals(bars, norm, pens, segs, centers)
     issues = validate(bars, norm, fr, pens, segs)
-    return Analysis(bars, norm, fr, pens, segs, centers, trends, signals, issues, higher_centers)
+    return Analysis(bars, norm, fr, pens, segs, centers, trends, signals, issues,
+                    higher_centers, gate_skipped=gate_skipped)

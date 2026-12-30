@@ -64,6 +64,12 @@ class Pen:
     # env_high/env_low default to the endpoint interval (synthetic pens).
     env_high: float = 0.0
     env_low: float = 0.0
+    # CR-007 provenance (user ruling 2026-12-30, CR-003-response P3甲):
+    # ALL normalized-bar indices attaining env_high / env_low (inclusive of
+    # endpoint bars), so repeated equal extremes lose no position.
+    # Diagnostic only; never feeds structural decisions.
+    env_high_norm_idxs: tuple = ()
+    env_low_norm_idxs: tuple = ()
 
     @property
     def high(self): return max(self.start_price, self.end_price)
