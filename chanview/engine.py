@@ -202,6 +202,24 @@ def _reverse_confirm(pens, turn_pen: int, old_dir: str, seg_start=None):
             if _l65_breaks(pens, seg_start, turn_pen + 1, old_dir):
                 if (rev_dir == "up" and p3.end_price > p1.end_price) or (rev_dir == "down" and p3.end_price < p1.end_price):
                     return "confirmed", turn_pen + 3
+                # Lesson 71 para 7 (CR-006): third pen entirely inside the
+                # first (middle) pen's range -> direction/feature sequence
+                # undefined until a later pen FIRST breaks the middle pen's
+                # end (new segment, outcome 1) or its start (old segment
+                # continues, outcome 2). Equality does not count as a break
+                # (user ruling: strict, consistent with the para-6 shortcut).
+                if p3.low >= p1.low and p3.high <= p1.high:
+                    for j in range(turn_pen + 4, len(pens)):
+                        q = pens[j]
+                        if q.direction == rev_dir:
+                            if (rev_dir == "down" and q.end_price < p1.end_price) or \
+                               (rev_dir == "up" and q.end_price > p1.end_price):
+                                return "confirmed", j
+                        else:
+                            if (old_dir == "up" and q.end_price > p1.start_price) or \
+                               (old_dir == "down" and q.end_price < p1.start_price):
+                                return "abort", j
+                    return "undecided", None
     elems: list[_FE] = []
     j = turn_pen + 1
     while j < len(pens):
@@ -325,9 +343,41 @@ def build_segments(pens: list[Pen], skip_log: list = None) -> list[Segment]:
                     suspended = True
                 # aborted pen-break: continue feature processing below for this pen
             if suspended:
-                # Lesson 71 middle pen: pending outcome (para 7) - keep it
-                # out of the old feature sequence; do not test a fractal
-                # on it. Scanning continues with the next pen.
+                # Lesson 71 middle pen: pending outcome (para 7). While
+                # undecided, keep it out of the old feature sequence and
+                # do not cross the turning-point boundary (para 12). But
+                # _reverse_confirm returned "abort" above only when a
+                # later pen first breaks the middle pen's start (para 7
+                # outcome 2 / new extreme): the assumed turning point is
+                # falsified, the old segment continues, so retroactively
+                # include this pen in the old feature sequence (user
+                # ruling: option (a)) and test for a fractal now.
+                if status == "abort":
+                    elems.append(_FE(p.high, p.low, k, k))
+                    std = _std_feature(elems, d)
+                    pos = _feat_fractal(std, d, search_from)
+                    if pos is not None:
+                        gap = _disjoint(std[pos-1], std[pos])
+                        tp2 = std[pos].first_pen - 1
+                        while tp2 > start and pens[tp2].direction != d:
+                            tp2 -= 1
+                        if pens[tp2].direction == d and tp2 >= start + 2:
+                            if not gap:
+                                end_pen = tp2
+                                confirm_idx = pens[std[pos+1].last_pen].end_confirm_idx
+                                break
+                            status2, cp2 = _reverse_confirm(pens, tp2, d, seg_start=start)
+                            if status2 == "confirmed":
+                                end_pen = tp2
+                                confirm_idx = pens[cp2].end_confirm_idx
+                                break
+                            elif status2 == "abort":
+                                search_from = pos + 1
+                            else:
+                                pending_tail = True
+                                break
+                        else:
+                            search_from = pos + 1
                 k += 1
                 continue
             # --- (2) feature sequence processing ---

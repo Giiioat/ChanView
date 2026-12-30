@@ -163,6 +163,49 @@ def test_cr005_counterexample_first_pen_breaks_third_pen_confirms():
         assert (segs[1].pen_start, segs[1].pen_end, segs[1].direction, segs[1].confirmed) == (5, 7, "down" if d == "up" else "up", False)
 
 
+def _para7_base():
+    # CR-006 counterexample prefix: P5 (140->105) is the earliest L65
+    # breaker and first pen from turning point P4; P7 (135->106) lies
+    # entirely inside P5's range [105,140] (Lesson 71 para 7 pending).
+    return [pen(0, "up", 100, 110), pen(1, "down", 110, 105), pen(2, "up", 105, 120),
+            pen(3, "down", 120, 115), pen(4, "up", 115, 140), pen(5, "down", 140, 105),
+            pen(6, "up", 105, 135), pen(7, "down", 135, 106)]
+
+
+def test_cr006_para7_outcome1_later_breaks_middle_end():
+    # Outcome 1: later reverse pen P9 (130->100) first breaks P5's end
+    # (105) -> new segment established, old segment ends at turn pen.
+    for seq, d in ((_para7_base() + [pen(8, "up", 106, 130), pen(9, "down", 130, 100)], "up"),
+                   (_mirror(_para7_base() + [pen(8, "up", 106, 130), pen(9, "down", 130, 100)]), "down")):
+        assert _reverse_confirm(seq, 4, d, seg_start=0) == ("confirmed", 9)
+        segs = build_segments(seq)
+        assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed, segs[0].confirm_idx) == (0, 4, d, True, 99)
+        assert (segs[1].pen_start, segs[1].pen_end, segs[1].confirmed) == (5, 9, False)
+
+
+def test_cr006_para7_outcome2_later_breaks_middle_start():
+    # Outcome 2: later same-direction pen P8 (106->145) first breaks P5's
+    # start (140) -> old segment continues (P5 retroactively included in
+    # the old feature sequence per user ruling (a)); no new segment at P5.
+    for seq, d in ((_para7_base() + [pen(8, "up", 106, 145), pen(9, "down", 145, 120), pen(10, "up", 120, 150)], "up"),
+                   (_mirror(_para7_base() + [pen(8, "up", 106, 145), pen(9, "down", 145, 120), pen(10, "up", 120, 150)]), "down")):
+        assert _reverse_confirm(seq, 4, d, seg_start=0) == ("abort", 8)
+        segs = build_segments(seq)
+        assert len(segs) == 1
+        assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 10, d, False)
+
+
+def test_cr006_para7_equality_is_not_a_break():
+    # User ruling: strict break only. Later pen ending exactly at P5's
+    # end (105) or start (140) does not resolve the para-7 pending state.
+    for tail in ([pen(8, "up", 106, 130), pen(9, "down", 130, 105)],
+                 [pen(8, "up", 106, 140), pen(9, "down", 140, 120)]):
+        seq = _para7_base() + tail
+        assert _reverse_confirm(seq, 4, "up", seg_start=0) == ("undecided", None)
+        segs = build_segments(seq)
+        assert segs[0].confirmed is False
+
+
 def test_cr005_equality_break_and_middle_pen_suspension():
     # Equality: pen5 end == eligible top g1 (110<=110) counts as broken.
     from chanview.engine import _l65_breaks

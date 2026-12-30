@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="760" viewBox="0 0 1180 760" font-family="sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="70" y="36" font-size="22" font-weight="bold" fill="#222">结局2：后续先破第一笔起点（140）→ 旧向上段延续，中间笔 P5 归谁？</text>
+<text x="70" y="62" font-size="14" fill="#555">P5=140→105 按65课首破旧段；P7=135→106 完全在 P5[105,140] 内（待定）；P8=106→145 先破 P5 起点 140，按71课第7段结果2旧段延续</text>
+<line x1="60" y1="308" x2="1080" y2="308" stroke="#e5e5e5"/>
+<text x="30" y="312" font-size="12" fill="#777">100</text>
+<line x1="60" y1="264" x2="1080" y2="264" stroke="#e5e5e5"/>
+<text x="30" y="268" font-size="12" fill="#777">110</text>
+<line x1="60" y1="220" x2="1080" y2="220" stroke="#e5e5e5"/>
+<text x="30" y="224" font-size="12" fill="#777">120</text>
+<line x1="60" y1="176" x2="1080" y2="176" stroke="#e5e5e5"/>
+<text x="30" y="180" font-size="12" fill="#777">130</text>
+<line x1="60" y1="132" x2="1080" y2="132" stroke="#e5e5e5"/>
+<text x="30" y="136" font-size="12" fill="#777">140</text>
+<line x1="60" y1="88" x2="1080" y2="88" stroke="#e5e5e5"/>
+<text x="30" y="92" font-size="12" fill="#777">150</text>
+<line x1="60" y1="132" x2="1080" y2="132" stroke="#d97706" stroke-dasharray="6 4"/>
+<text x="985" y="126" font-size="13" fill="#92400e">P5 开始位置 140</text>
+<line x1="60" y1="286" x2="1080" y2="286" stroke="#2563eb" stroke-dasharray="6 4"/>
+<text x="985" y="280" font-size="13" fill="#1e40af">P5 结束位置 105</text>
+<line x1="530" y1="80" x2="530" y2="340" stroke="#999" stroke-dasharray="3 4"/>
+<text x="472" y="80" font-size="12" fill="#666">假设转折点</text>
+<path d="M70,308 L162,264 L254,286 L346,220 L438,242 L530,132 L622,286 L714,154 L806,282 L898,110 L990,220 L1082,88" fill="none" stroke="#333" stroke-width="2.5"/>
+<line x1="70" y1="308" x2="162" y2="264" stroke="#333" stroke-width="2.5"/>
+<circle cx="162" cy="264" r="3.5" fill="#333"/>
+<text x="74" y="254" font-size="12" font-weight="normal" fill="#333">P0</text>
+<line x1="162" y1="264" x2="254" y2="286" stroke="#333" stroke-width="2.5"/>
+<circle cx="254" cy="286" r="3.5" fill="#333"/>
+<text x="166" y="276" font-size="12" font-weight="normal" fill="#333">P1</text>
+<line x1="254" y1="286" x2="346" y2="220" stroke="#333" stroke-width="2.5"/>
+<circle cx="346" cy="220" r="3.5" fill="#333"/>
+<text x="258" y="210" font-size="12" font-weight="normal" fill="#333">P2</text>
+<line x1="346" y1="220" x2="438" y2="242" stroke="#333" stroke-width="2.5"/>
+<circle cx="438" cy="242" r="3.5" fill="#333"/>
+<text x="350" y="232" font-size="12" font-weight="normal" fill="#333">P3</text>
+<line x1="438" y1="242" x2="530" y2="132" stroke="#333" stroke-width="2.5"/>
+<circle cx="530" cy="132" r="3.5" fill="#333"/>
+<text x="442" y="122" font-size="12" font-weight="normal" fill="#333">P4 转折笔</text>
+<line x1="530" y1="132" x2="622" y2="286" stroke="#dc2626" stroke-width="4"/>
+<circle cx="622" cy="286" r="3.5" fill="#dc2626"/>
+<text x="534" y="276" font-size="12" font-weight="bold" fill="#dc2626">P5 中间笔</text>
+<line x1="622" y1="286" x2="714" y2="154" stroke="#333" stroke-width="2.5"/>
+<circle cx="714" cy="154" r="3.5" fill="#333"/>
+<text x="626" y="144" font-size="12" font-weight="normal" fill="#333">P6</text>
+<line x1="714" y1="154" x2="806" y2="282" stroke="#333" stroke-width="2.5"/>
+<circle cx="806" cy="282" r="3.5" fill="#333"/>
+<text x="718" y="272" font-size="12" font-weight="normal" fill="#333">P7</text>
+<line x1="806" y1="282" x2="898" y2="110" stroke="#9333ea" stroke-width="4"/>
+<circle cx="898" cy="110" r="3.5" fill="#9333ea"/>
+<text x="810" y="100" font-size="12" font-weight="bold" fill="#9333ea">P8 先破起点</text>
+<line x1="898" y1="110" x2="990" y2="220" stroke="#333" stroke-width="2.5"/>
+<circle cx="990" cy="220" r="3.5" fill="#333"/>
+<text x="902" y="210" font-size="12" font-weight="normal" fill="#333">P9</text>
+<line x1="990" y1="220" x2="1082" y2="88" stroke="#333" stroke-width="2.5"/>
+<circle cx="1082" cy="88" r="3.5" fill="#333"/>
+<text x="994" y="78" font-size="12" font-weight="normal" fill="#333">P10</text>
+<text x="500" y="106" font-size="13" font-weight="bold" fill="#dc2626">P5 中间笔</text>
+<text x="760" y="98" font-size="13" font-weight="bold" fill="#9333ea">P8 先破起点</text>
+<text x="70" y="392" font-size="17" font-weight="bold" fill="#222">旧段特征序列（向下笔 P1,P3,P5?,P7,P9 经标准包含处理后）</text>
+<rect x="70" y="410" width="1040" height="118" rx="8" fill="#fafafa" stroke="#ccc"/>
+<text x="88" y="438" font-size="15" font-weight="bold" fill="#1d4ed8">(a) 追溯补入 P5：P1,P3,P5,P7,P9 全入旧特征序列</text>
+<text x="88" y="466" font-size="14" fill="#222">[105,110] · [105,120](P3+P5合并) · [106,135] · [120,145]</text>
+<text x="88" y="494" font-size="13.5" fill="#444">符合67课定义「特征序列=段内全部反向笔」；P5 与转折前 P3 跨边界合并——而该边界在此结局下已被证伪（转折点只是假设）</text>
+<rect x="70" y="545" width="1040" height="118" rx="8" fill="#fafafa" stroke="#ccc"/>
+<text x="88" y="573" font-size="15" font-weight="bold" fill="#b45309">(b) 维持排除 P5：P1,P3,P7,P9 入列</text>
+<text x="88" y="601" font-size="14" fill="#222">[105,110] · [106,120](P3+P7合并) · [120,145]</text>
+<text x="88" y="629" font-size="13.5" fill="#444">P5 永久缺席：标准序列元素/分型时点可与定义不符；好处是实现简单、无追溯改写，与71课第12段字面更近</text>
+<text x="70" y="705" font-size="14" fill="#555">注：本例两口径暂均无特征分型；差异会在后续分型/缺口判定时显现（元素合并对象与 first_pen 不同）。</text>
+</svg>
