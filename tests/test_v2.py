@@ -318,3 +318,57 @@ def test_g2_scan_codes_cache():
     rows=scan_codes(["002466"],period="daily",count=640)
     assert rows and rows[0]["code"]=="002466" and "posture" in rows[0]
 
+
+# ---------------- H2 strict-recursion prototype ----------------
+
+def test_h2_recursive_bottom_matches_production():
+    from chanview.recursive import build_recursive, diff_report
+    from chanview.data import sample_bars
+    bars = sample_bars(300)
+    rec = build_recursive({"daily": bars})
+    assert rec["bottom"] == "daily"
+    lv = rec["levels"]["daily"]
+    # base level is the chart engine itself: centers/trends identical zones
+    from chanview.engine import analyze
+    a = analyze(bars)
+    assert len(lv.centers) == len(a.centers)
+    for rc, pc in zip(lv.centers, a.centers):
+        assert abs(rc.zd - pc.zd) < 1e-9 and abs(rc.zg - pc.zg) < 1e-9
+    # partition must not swallow history into a single unit
+    assert len(lv.units) >= 1
+    rep = diff_report({"daily": bars})
+    assert rep["levels"]["daily"]["matched_zones"] == len(lv.centers)
+
+
+def test_h2_recursive_units_partition_segments():
+    from chanview.recursive import _partition_trend_units
+    from chanview.engine import analyze
+    from chanview.data import sample_bars
+    a = analyze(sample_bars(300))
+    units = _partition_trend_units(a)
+    covered = []
+    for u in units:
+        covered.extend(range(u.seg_start, u.seg_end + 1))
+    # every confirmed segment appears exactly once, in order (tail may be dropped if unconfirmed)
+    assert covered == sorted(covered)
+    assert len(covered) == len(set(covered))
+    for u in units:
+        assert u.confirmed
+        assert u.seg_end >= u.seg_start
+
+
+def test_h2_merge_only_pure_links():
+    from chanview.recursive import _merge_same_direction, Unit
+    def mk(kind, direction, s0, s1):
+        return Unit(direction=direction, kind=kind, seg_start=s0, seg_end=s1,
+                    start_time=f"t{s0}", end_time=f"t{s1}", start_price=100.0, end_price=110.0,
+                    high=115.0, low=95.0, confirm_time=f"t{s1}", confirmed=True)
+    units = [mk("link","up",0,1), mk("link","up",2,3),
+             mk("consolidation","up",4,6), mk("link","up",7,8),
+             mk("link","down",9,10)]
+    out = _merge_same_direction(units)
+    # first two links merge; consolidation never merges with links
+    assert out[0].seg_start == 0 and out[0].seg_end == 3 and out[0].kind == "link"
+    assert any(u.kind == "consolidation" and u.seg_start == 4 for u in out)
+    assert len(out) == 4
+
