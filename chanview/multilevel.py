@@ -169,7 +169,16 @@ def _bar_index_at(bars, when_time):
     return lo - 1
 
 def level_state_at(analysis, level, when_time):
-    """D2 state machine snapshot for one level at a knowable moment."""
+    """D2 state machine snapshot for one level at a knowable moment.
+
+    CR-005 (user ruling 2026-12-30): latest-known-posture semantics. The
+    returned state is the most recently *confirmed* trend posture at the
+    query index. higher_consolidation becomes knowable only at its
+    confirm_idx (always after its represented span) and stays in effect
+    until a later confirmed trend (trend_up/trend_down/consolidation/new
+    higher_consolidation) supersedes it. It no longer permanently masks
+    subsequent trends. `state_since_idx` reports the confirm index of the
+    posture now in effect; `known_higher_center` is diagnostic provenance."""
     if analysis is None or not when_time:
         return {"level": level, "state": "unknown"}
     bars = analysis.bars
@@ -184,26 +193,35 @@ def level_state_at(analysis, level, when_time):
         s0 = analysis.segments[c.seg_start]; s1 = analysis.segments[c.seg_end]
         if s0.start_chart_idx <= idx <= s1.end_chart_idx:
             active_center = c
-    last_trend = None
-    for tr in reversed(analysis.trends or []):
+    # CR-005 latest-known posture: among trend entries knowable at idx
+    # (their seg_range end segment confirmed), pick the one with the
+    # greatest confirm index (ties: later list position wins). Trend
+    # entries already include higher_consolidation expansions, so a later
+    # confirmed trend supersedes an earlier higher center instead of
+    # being permanently masked by it.
+    last_trend = None; last_trend_since = None
+    for pos, tr in enumerate(analysis.trends or []):
         sr = tr.get("seg_range")
-        if sr and sr[1] < len(analysis.segments) and analysis.segments[sr[1]].confirm_idx <= idx:
-            last_trend = tr
-            break
+        if not sr or sr[1] >= len(analysis.segments):
+            continue
+        cidx = analysis.segments[sr[1]].confirm_idx
+        if cidx <= idx and (last_trend_since is None or cidx >= last_trend_since):
+            last_trend = tr; last_trend_since = cidx
     # latest knowable signal
     sigs = [s for s in analysis.signals if s.confirm_idx <= idx]
     last_sig = sigs[-1] if sigs else None
     higher = [h for h in getattr(analysis, "higher_centers", []) if h.seg_end < len(analysis.segments)
               and analysis.segments[h.seg_end].confirm_idx <= idx]
-    if higher:
-        state = "higher_consolidation"
-        direction = None
-    elif last_trend and last_trend["type"] in ("trend_up", "trend_down"):
-        state = last_trend["type"]; direction = "up" if state == "trend_up" else "down"
-    elif active_center is not None:
+    known_higher = higher[-1] if higher else None
+    state_since = None
+    if last_trend is not None:
+        state = last_trend["type"]
+        direction = "up" if state == "trend_up" else "down" if state == "trend_down" else None
+        state_since = last_trend_since
+    elif active_center is not None or known_centers:
         state = "consolidation"; direction = None
-    elif known_centers:
-        state = "consolidation"; direction = None
+        base = active_center or known_centers[-1]
+        state_since = analysis.segments[base.seg_end].confirm_idx
     else:
         state = "forming"; direction = None
     div_candidate = None
@@ -211,6 +229,8 @@ def level_state_at(analysis, level, when_time):
         div_candidate = {"kind": last_sig.kind, "side": last_sig.side, "price": last_sig.price,
                          "confirm_time": _time_of(bars, last_sig.confirm_idx)}
     return {"level": level, "state": state, "direction": direction, "time": when_time,
+            "state_since_idx": state_since,
+            "known_higher_center": known_higher.cid if known_higher else None,
             "active_center": active_center.cid if active_center else None,
             "last_trend": last_trend["type"] if last_trend else None,
             "divergence_candidate": div_candidate,
@@ -220,7 +240,13 @@ def build_formal_linkage(per_level):
     """D2: formal linked signals. A fine signal is formally linked when
     every coarser level's knowable state does not contradict it:
     buy contradicts if coarser is trend_down or has an active top
-    divergence candidate; sell mirrored. Unknown/forming does not link."""
+    divergence candidate; sell mirrored. Unknown/forming does not link:
+    at least one coarser level must present a usable (confirmed-trend /
+    consolidation / higher-consolidation) state; if ALL available coarser
+    levels are unknown/forming the signal is NOT formal (CR-002).
+    Mixed-state contract (explicit, CR-002): a confirmed non-contradicting
+    coarser state links the signal while unknown/forming coarser levels
+    are neutral. This is an engineering contract, not a theory rule."""
     rows = []
     for level in LEVELS:
         a = per_level.get(level)
@@ -234,11 +260,13 @@ def build_formal_linkage(per_level):
             if not ct:
                 continue
             states = []; formal = bool(coarse); contradicting = []
+            has_usable = False  # at least one confirmed (non unknown/forming) coarse state
             for lv in coarse:
                 st = level_state_at(per_level[lv], lv, ct)
                 states.append(st)
-                if st["state"] == "unknown":
+                if st["state"] in ("unknown", "forming"):
                     continue
+                has_usable = True
                 div = st.get("divergence_candidate") or {}
                 contra = (
                     (s.side == "buy" and (st["state"] == "trend_down" or (div.get("side") == "sell" and "divergence" in (div.get("kind") or ""))))
@@ -246,6 +274,8 @@ def build_formal_linkage(per_level):
                 )
                 if contra:
                     contradicting.append(lv); formal = False
+            if not has_usable:
+                formal = False  # all coarser unknown/forming: cannot link (CR-002)
             if s.kind in ("pan_divergence_bottom", "pan_divergence_top"):
                 formal = False  # spec 10.3 handled by caller/profile, never a formal entry signal here
             rows.append({"level": level, "kind": s.kind, "side": s.side, "price": s.price,

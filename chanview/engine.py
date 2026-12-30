@@ -107,9 +107,15 @@ def build_pens(norm: list[NormBar], fractals: list[Fractal]) -> list[Pen]:
     for i in range(len(pts) - 1):
         a, b = pts[i], pts[i+1]
         direction = "up" if b.kind == "top" else "down"
+        # CR-007 (user ruling 2026-12-30): Pen.high/low remain endpoint-based;
+        # record the covered normalized-bar envelope (inclusive of both
+        # endpoint norm bars) as diagnostic provenance only.
+        covered = norm[a.norm_idx:b.norm_idx+1] if 0 <= a.norm_idx <= b.norm_idx < len(norm) else []
+        env_high = max((x.high for x in covered), default=0.0)
+        env_low = min((x.low for x in covered), default=0.0)
         pens.append(Pen(direction, i, a.price, b.price,
                         a.chart_idx, b.chart_idx, a.confirm_idx, b.confirm_idx,
-                        a.norm_idx, b.norm_idx))
+                        a.norm_idx, b.norm_idx, env_high, env_low))
     return pens
 
 # ---------------------------------------------------------------- segments
@@ -186,6 +192,17 @@ def _reverse_confirm(pens, turn_pen: int, old_dir: str):
         j += 1
     return "undecided", None
 
+def _first_three_overlap(pens, start: int) -> bool:
+    """CR-001 (user ruling 2026-12-30): a segment candidate qualifies only
+    when its first three pens share a positive-length common interval.
+    Tangency (common_low == common_high) does NOT count as overlap.
+    Uses endpoint-based Pen intervals (CR-007 ruling)."""
+    if start + 2 >= len(pens):
+        return False
+    trio = pens[start:start+3]
+    return max(p.low for p in trio) < min(p.high for p in trio)
+
+
 def build_segments(pens: list[Pen]) -> list[Segment]:
     """线段划分 (chan108.v1: 65 simplified break + 67 feature cases + 71 third-pen rule).
     Scan per candidate segment:
@@ -204,6 +221,16 @@ def build_segments(pens: list[Pen]) -> list[Segment]:
     n = len(pens)
     start = 0
     while start + 2 < n:
+        if not _first_three_overlap(pens, start):
+            # CR-001 (user ruling 2026-12-30): candidate disqualified - its
+            # first three pens share no positive-length common interval
+            # (tangency does not count). Pens strictly alternate direction,
+            # so the next same-direction candidate starts at start+2
+            # (parity-derived advancement, not a blind guess). Skipped pens
+            # form no segment; already-emitted prior segments are unaffected
+            # (failure here neither terminates nor continues them).
+            start += 2
+            continue
         d = pens[start].direction
         opp = "down" if d == "up" else "up"
         # running extremes within candidate segment
@@ -454,6 +481,8 @@ def validate(bars, norm, fractals, pens, segs):
             issues.append("bad segment direction")
         if not s.gap and s.pen_end - s.pen_start + 1 < 3:
             issues.append(f"segment with <3 pens at {s.start_chart_idx}")
+        if not s.gap and not _first_three_overlap(pens, s.pen_start):
+            issues.append(f"segment first three pens lack positive overlap at {s.start_chart_idx}")
         # endpoint inversion = irregular segment (78课), not an error: high/low use true extremes
     return issues
 

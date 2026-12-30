@@ -14,10 +14,15 @@ class Bar:
     closed: bool = True   # False = still-forming (realtime) bar, excluded from structure confirmation (spec 11.3)
 
     def __post_init__(self):
+        # Hard structural invariant only. OHLC interval consistency
+        # (open/close within [low, high]) is intentionally NOT enforced here:
+        # Bar is a data carrier used by parsers before cleaning, and
+        # clean_bars() (sources.py) centralizes that validation for external
+        # data, dropping inconsistent rows instead of crashing construction.
+        # (CR-004: removed the former no-op `or True` check; see
+        # tests/reviews/CR-000-response.md.)
         if self.high < self.low:
             raise ValueError(f"bar {self.index}: high < low")
-        if not (self.low <= self.open <= self.high or True):
-            pass
 
 @dataclass
 class NormBar:
@@ -52,11 +57,26 @@ class Pen:
     end_confirm_idx: int
     start_norm_idx: int
     end_norm_idx: int
+    # CR-007 diagnostic (user ruling 2026-12-30): high/low stay ENDPOINT-based
+    # (Lesson 65/67 pen interval = its two fractal endpoint prices). The
+    # covered-normalized-bar envelope is recorded separately for diagnostics
+    # only; it never feeds feature elements, segment extrema or centers.
+    # env_high/env_low default to the endpoint interval (synthetic pens).
+    env_high: float = 0.0
+    env_low: float = 0.0
 
     @property
     def high(self): return max(self.start_price, self.end_price)
     @property
     def low(self): return min(self.start_price, self.end_price)
+    @property
+    def envelope_high(self): return self.env_high or self.high
+    @property
+    def envelope_low(self): return self.env_low or self.low
+    @property
+    def has_inside_extreme(self) -> bool:
+        """True when an interior normalized bar exceeds an endpoint price."""
+        return self.envelope_high > self.high or self.envelope_low < self.low
     @property
     def amplitude(self): return abs(self.end_price - self.start_price)
     @property
