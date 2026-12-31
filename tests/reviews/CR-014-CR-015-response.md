@@ -77,6 +77,7 @@
 - `tests/test_cr000.py`：`test_cr001_real_series_all_segments_pass_gate`、`test_cr002_real_series_no_all_forming_formal`、`test_cr005_real_pinned_series_latest_known_posture`、`test_cr007_pen_endpoint_unchanged_envelope_diagnostic` 改为直接断言仓库已跟踪的 pinned fixture 存在，缺失即失败，并移除对被忽略 `data_cache/` 的回退。
 - `tests/test_v2.py`：`test_d1_causal_nesting_executable_time`、`test_f1_generic_backtest_cache_only` 改用 pinned 30m 并以 assert 代替静默 return；`test_multilevel_nesting_and_linkage_shapes` 不再以 `data_cache` 是否存在决定被测序列；`test_g2_scan_codes_cache` 在 `server._bars_for` 边界注入 pinned 日线，保证真实 `scan_codes` 路径执行且不联网。
 - `tests/test_engine.py`：`test_real_002466_cache_if_present` 改用 pinned 日线并以 assert 守卫，不再条件跳过。
-- `tests/reviews/REVIEW-INDEX.md`：修正 CR-006 行与 run 52984163437 已运行成功的事实不一致（仍明确该 run 为实现方触发、评审方未读日志前不关闭 Finding）。
+- `tests/reviews/REVIEW-INDEX.md`：初版修正了 CR-006 行与 run 已运行事实不一致的问题；rebase 整合 CR-016（`edb6475`/`8d7bec0`）时冲突已按评审方结论解决——CR-001/002/004/005/006 已由 CR-016 **Verified**（run 52984163437，定向 33/33、全量 67/67、JUnit 0 skipped、CR-006 复算 MATCH），索引以 CR-016 口径为准，本节不再沿用“待评审读取”旧表述。
+- `.github/workflows/chanview-review-tests.yml`：落实 CR-016 非阻断维护提示，pytest 固定为 run 52984163437 实测的 `9.2.0`（`pytest==9.2.0`），保证跨时间复现同一运行器。
 
-验证（实现方本地）：全套 **67/67 通过**；`grep` 确认 `tests/test_*.py` 无 `if not …exists(): return` 静默跳过模式；`reproduce_cr006_impact.py` 退出 0、`RESULT: MATCH`。新代码 SHA 的 Actions 运行证据见后续回填（评审方读取前不升级状态）。
+验证（实现方本地）：全套 **67/67 通过**；`grep` 确认 `tests/test_*.py` 无 `if not …exists(): return` 静默跳过模式；`reproduce_cr006_impact.py` 退出 0、`RESULT: MATCH`。本提交（消除假通过 + pytest 固定）为 CR-016 Verified 代码 `249a4c9…` 之后的测试/工作流增强，其精确 SHA 的 Actions 运行证据见后续回填；新增改动在评审方复核前不自封状态，CR-016 既有 Verified 范围不变。
