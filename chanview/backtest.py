@@ -6,6 +6,11 @@ Rules:
   (kind+chart_idx) exists -> proves the signal was knowable at that time.
 - Start flat with cash at 2026-01-01. Buy kinds enter, sell kinds exit.
   T+1: cannot sell on same trading day as buy. Lot=100 shares.
+  Order validity (CR-020 open question, resolved as CANCELLATION):
+  a pending order executes only at the next bar's open. If a sell's
+  execution bar is still the buy day, that sell order is CANCELLED, not
+  deferred to the next trading day; a fresh sell signal is required.
+  Symmetrically a pending order never survives past its execution bar.
   Fees: commission 0.025% (min 5), stamp 0.05% on sell. No extra slippage
   beyond next-open execution.
 - Prices adjusted to qfq by daily factor qfq_close/raw_close (Sina daily
@@ -179,6 +184,7 @@ def discover_causal_signals(bars, start_i):
     TREND_KINDS = {"divergence_top", "divergence_bottom", "buy1", "sell1"}
     PAN_KINDS = {"pan_divergence_top", "pan_divergence_bottom"}
     seen = {}  # (chart_idx, side) -> [kind, first_discovery_idx]
+    upgraded = set()  # CR-020 BT-001: keys whose one PAN->TREND upgrade is spent.
     seed = analyze(bars[:start_i]) if start_i > 0 else None
     if seed:
         for s in seed.signals:
@@ -192,10 +198,14 @@ def discover_causal_signals(bars, start_i):
             if prev is not None:
                 prev_kind, prev_idx = prev
                 upgrade = (prev_kind in PAN_KINDS and s.kind in TREND_KINDS
-                           and i - prev_idx <= UPGRADE_WINDOW)
+                           and i - prev_idx <= UPGRADE_WINDOW
+                           and key not in upgraded)
                 if not upgrade:
                     continue
-                # keep original first-discovery idx for window accounting
+                # BT-001: the single allowed upgrade is now spent; later
+                # prefixes seeing the same TREND kind must not re-emit.
+                # Keep prev_idx (original first-discovery) for window math.
+                upgraded.add(key); seen[key] = [s.kind, prev_idx]
             else:
                 seen[key] = [s.kind, i]
             if s.kind in PAN_BOTTOM: cat = "wait"  # spec 10.3: exit/wait, never unconditional buy
@@ -297,7 +307,7 @@ def discover_multilevel_signals(bars_by_level, start_time, profile="standard", *
 
 def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=None, cash0=1_000_000.0,
                 buy_kinds=None, sell_kinds=None, slippage_bps=0.0, limit_pct=None, use_cache_only=False,
-                bars=None, exec_bars=None, multilevel=False, bars_by_level=None):
+                bars=None, exec_bars=None, multilevel=False, bars_by_level=None, profile="standard"):
     """F1/F2 generalized causal backtest for any code/period/profile.
     Prices: analysis bars (qfq structure) drive discovery; exec_bars (raw
     point-in-time) drive fills. If exec_bars omitted they equal bars except
@@ -328,7 +338,11 @@ def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=Non
         if exec_bars is None: exec_bars=warm
         start_i=next(i for i,b in enumerate(warm) if b.time>=start)
         if multilevel and bars_by_level:
-            events,res=discover_multilevel_signals(bars_by_level,start,warm)
+            # CR-020 BT-002: was discover_multilevel_signals(..., start, warm),
+            # passing the Bar list as `profile`, silently skipping D2 events.
+            # warm has no role in discovery (discovery uses bars_by_level);
+            # profile is now an explicit keyword (default standard).
+            events,res=discover_multilevel_signals(bars_by_level,start,profile=profile)
             # indices are on backbone axis; executor indexes exec_bars which caller keeps aligned to backbone
             exec_res=causal_execute_events(exec_bars,events,start=start,cash0=cash0,slippage_bps=slippage_bps,limit_pct=limit_pct)
             a=res["levels"].get("30m") or next(iter(res["levels"].values()))

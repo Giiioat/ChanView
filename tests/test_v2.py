@@ -382,3 +382,149 @@ def test_h2_merge_only_pure_links():
     assert any(u.kind == "consolidation" and u.seg_start == 4 for u in out)
     assert len(out) == 4
 
+
+# ---------------- CR-020: BT-001 / BT-002 / NEST-001 / T+1 ----------------
+
+def _cr020_bars(n=6):
+    return [Bar(i, f"2026-01-{i+1:02d}", 10, 11, 9, 10, 100) for i in range(n)]
+
+def test_cr020_bt001_pan_to_trend_upgrade_emitted_once():
+    from types import SimpleNamespace
+    from chanview.models import Signal
+    import chanview.backtest as bt
+    bars = _cr020_bars(6)
+    def fake(blist):
+        sigs = [Signal("pan_divergence_bottom", "buy", 10, 0, 0, "pan")]
+        if len(blist) >= 2:
+            sigs = [Signal("buy1", "buy", 10, 0, 1, "buy1")]
+        return SimpleNamespace(signals=sigs)
+    orig = bt.analyze; bt.analyze = fake
+    try:
+        ev = bt.discover_causal_signals(bars, 0)
+    finally:
+        bt.analyze = orig
+    assert [(e["kind"], e["discovery_idx"]) for e in ev] == [
+        ("pan_divergence_bottom", 0), ("buy1", 1)], ev
+    # downstream: no duplicate discovery_idx for the upgraded signal
+    assert len([e for e in ev if e["kind"] == "buy1"]) == 1
+
+def test_cr020_bt002_multilevel_profile_reaches_d2():
+    import chanview.backtest as bt
+    from chanview.models import Bar as _B
+    bb = _cr020_bars(4)
+    from types import SimpleNamespace as _NS
+    _fake_a = _NS(pens=[], segments=[], centers=[], signals=[], issues=[])
+    fake_res = {"levels": {"30m": _fake_a}, "causal_nesting": [],
+                "formal_linkage": [{"level": "30m", "kind": "buy1", "side": "buy",
+                                    "price": 10.0, "chart_time": bb[1].time,
+                                    "confirm_time": bb[2].time, "formal": True,
+                                    "evidence": ["t"]},
+                                   {"level": "30m", "kind": "buy1", "side": "buy",
+                                    "price": 10.0, "chart_time": bb[1].time,
+                                    "confirm_time": bb[2].time, "formal": False,
+                                    "evidence": ["t"]}]}
+    seen_profile = {}
+    orig_disc = bt.discover_multilevel_signals
+    orig_multi = None
+    # stub analyze_multi inside multilevel so discover uses fake_res
+    import chanview.multilevel as ml
+    orig_multi = ml.analyze_multi
+    ml.analyze_multi = lambda b: fake_res
+    try:
+        for prof, expect_d2 in [("standard", True), ("formal_only", True),
+                                ("other", False)]:
+            ev, res = bt.discover_multilevel_signals({"30m": bb}, bb[0].time,
+                                                     profile=prof)
+            d2 = [e for e in ev if e["title"].startswith("D2")]
+            assert bool(d2) == expect_d2, (prof, ev)
+            assert all(e["kind"] == "buy1" for e in d2)
+        # run_generic path: multilevel must forward profile="standard",
+        # not the warm Bar list (BT-002 regression).
+        out, warm, a = bt.run_generic(
+            bars=bb, multilevel=True, bars_by_level={"30m": bb},
+            start=bb[0].time[:10])
+        assert any(e["title"].startswith("D2") for e in out["causal_events"]), out["causal_events"]
+    finally:
+        ml.analyze_multi = orig_multi
+        bt.discover_multilevel_signals = orig_disc
+
+def _cr020_fake_analysis(segs, sigs, centers=()):
+    from types import SimpleNamespace
+    bars = [Bar(i, f"2026-01-{i+1:02d}", 10, 11, 9, 10, 100)
+            for i in range(12)]
+    return SimpleNamespace(bars=bars, signals=sigs, segments=segs,
+                           centers=list(centers), higher_centers=[])
+
+def test_cr020_nest001_unsignalled_new_extreme_invalidates():
+    from chanview.models import Signal, Segment, Center
+    from chanview.multilevel import _find_causal_signal_in_span
+    # parent down, extreme 50; candidate buy at 55 (inside), segment 0
+    # breaks to 49 before candidate confirms -> invalidated, no signal needed
+    cand = Signal("divergence_bottom", "buy", 55.0, 5, 8, "cand", [], seg_index=1)
+    seg_break = Segment("down", 0, 0, 60.0, 49.0, 2, 6, 7, True)
+    seg_break.peak_price = 60.0; seg_break.trough_price = 49.0
+    seg_cand = Segment("down", 1, 1, 58.0, 55.0, 5, 8, 8, True)
+    seg_cand.peak_price = 58.0; seg_cand.trough_price = 55.0
+    a = _cr020_fake_analysis([seg_break, seg_cand], [cand])
+    got = _find_causal_signal_in_span(a, a.bars[0].time, a.bars[-1].time,
+                                      "buy", 50.0, "down")
+    assert got is None, got
+    # control: equal extreme (49 -> 50) is NOT a strict break -> survives
+    seg_break.trough_price = 50.0
+    got2 = _find_causal_signal_in_span(a, a.bars[0].time, a.bars[-1].time,
+                                       "buy", 50.0, "down")
+    assert got2 is cand, got2
+    # control: breaking segment confirmed AFTER candidate -> no retroactive
+    seg_break.trough_price = 49.0; seg_break.confirm_idx = 10
+    got3 = _find_causal_signal_in_span(a, a.bars[0].time, a.bars[-1].time,
+                                       "buy", 50.0, "down")
+    assert got3 is cand, got3
+
+def test_cr020_nest001_new_center_before_candidate_invalidates():
+    from chanview.models import Signal, Segment, Center
+    from chanview.multilevel import _find_causal_signal_in_span
+    cand = Signal("divergence_bottom", "buy", 55.0, 8, 10, "cand", [], seg_index=3)
+    def mkseg(i, s, e, lo):
+        sg = Segment("down", i, i, 60.0, lo, s, e, e, True)
+        sg.peak_price = 60.0; sg.trough_price = lo
+        return sg
+    a = _cr020_fake_analysis([mkseg(0, 1, 3, 54.0), mkseg(1, 3, 5, 56.0),
+                              mkseg(2, 5, 7, 54.5), mkseg(3, 8, 10, 55.0)],
+                             [cand], centers=[Center(0, 54.0, 56.0, 0, 2, "down")])
+    got = _find_causal_signal_in_span(a, a.bars[0].time, a.bars[-1].time,
+                                      "buy", 50.0, "down")
+    assert got is None, got
+
+def test_cr020_t1_same_day_sell_cancelled_not_deferred():
+    from chanview.backtest import causal_execute_events
+    # buy discovery at bar0 -> fill bar1 (2026-01-05); sell discovery at
+    # bar1 -> execution bar2 same day 2026-01-05 => cancelled (CR-020 §11.6)
+    bars = [Bar(0, "2026-01-05 10:00:00", 10, 11, 9, 10, 100),
+            Bar(1, "2026-01-05 10:30:00", 10, 11, 9, 10, 100),
+            Bar(2, "2026-01-05 11:00:00", 10, 11, 9, 10, 100),
+            Bar(3, "2026-01-06 10:00:00", 12, 13, 11, 12, 100)]
+    evs = [{"kind": "buy1", "side": "buy", "cat": "buy", "price": 10.0,
+            "chart_idx": 0, "discovery_idx": 0, "title": "b", "evidence": []},
+           {"kind": "sell1", "side": "sell", "cat": "sell", "price": 10.0,
+            "chart_idx": 1, "discovery_idx": 1, "title": "s", "evidence": []}]
+    r = causal_execute_events(bars, evs, start="2026-01-05")
+    buys = [t for t in r["trades"] if t["side"] == "BUY"]
+    sells = [t for t in r["trades"] if t["side"] == "SELL"]
+    assert len(buys) == 1 and buys[0]["exec_bar"] == 1
+    assert sells == [], r["trades"]  # cancelled, NOT deferred to bar3
+    assert r["shares"] > 0
+    # positive control: sell discovered bar2 -> exec bar3 next day -> fills
+    evs2 = [dict(evs[0]), dict(evs[1], discovery_idx=2)]
+    r2 = causal_execute_events(bars, evs2, start="2026-01-05")
+    assert [t["side"] for t in r2["trades"]] == ["BUY", "SELL"], r2["trades"]
+    # second executor causal_execute follows the same cancellation rule (§11.6)
+    from chanview.models import Signal as _S
+    from chanview.backtest import causal_execute as _ce
+    sigs = [_S("buy1", "buy", 10.0, 0, 0, "b"), _S("sell1", "sell", 10.0, 1, 1, "s")]
+    r3 = _ce(bars, sigs, start="2026-01-05")
+    assert [t["side"] for t in r3["trades"]] == ["BUY"], r3["trades"]
+    assert r3["shares"] > 0
+    sigs2 = [_S("buy1", "buy", 10.0, 0, 0, "b"), _S("sell1", "sell", 10.0, 2, 2, "s")]
+    r4 = _ce(bars, sigs2, start="2026-01-05")
+    assert [t["side"] for t in r4["trades"]] == ["BUY", "SELL"], r4["trades"]
+

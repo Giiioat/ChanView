@@ -100,7 +100,48 @@ def _find_causal_signal_in_span(analysis, start_time, end_time, side, parent_ext
             return None
         pool = [s for s in cands if s.price == best_price]
     pool.sort(key=lambda s: _time_of(bars, s.confirm_idx) or "")
-    return pool[0]
+    cand = pool[0]
+    # CR-020 NEST-001 invalidation window (spec §11.5): a candidate is
+    # falsified only by facts KNOWABLE no later than the candidate's own
+    # confirmation, inside the parent span:
+    #  (a) a finer confirmed segment (no same-side signal required) whose
+    #      span overlaps the parent span and whose high/low strictly breaks
+    #      beyond the parent extreme, confirmed by candidate-confirm time;
+    #  (b) a new center / higher center fully formed strictly before the
+    #      candidate segment and knowable by candidate-confirm time, with
+    #      all constituent segments inside the parent span.
+    # Facts knowable only after the candidate confirms cannot retroactively
+    # falsify it (they belong to later links / later decisions).
+    cand_confirm_t = _time_of(bars, cand.confirm_idx)
+    if parent_extreme_price is not None and cand_confirm_t is not None:
+        segs = getattr(analysis, "segments", []) or []
+        for seg in segs:
+            if not getattr(seg, "confirmed", True):
+                continue
+            st_t = _time_of(bars, seg.start_chart_idx); en_t = _time_of(bars, seg.end_chart_idx)
+            if st_t is None or en_t is None or en_t < start_time or st_t > end_time:
+                continue
+            seg_conf_t = _time_of(bars, seg.confirm_idx)
+            if seg_conf_t is None or seg_conf_t > cand_confirm_t:
+                continue
+            if parent_direction == "up" and seg.high > parent_extreme_price:
+                return None
+            if parent_direction == "down" and seg.low < parent_extreme_price:
+                return None
+        cand_seg = cand.seg_index if cand.seg_index is not None else len(segs)
+        for centers in (getattr(analysis, "centers", []) or [],
+                        getattr(analysis, "higher_centers", []) or []):
+            for c in centers:
+                if c.seg_end >= cand_seg or c.seg_end >= len(segs):
+                    continue
+                s0, s1 = segs[c.seg_start], segs[c.seg_end]
+                ct0 = _time_of(bars, s0.start_chart_idx); ct1 = _time_of(bars, s1.end_chart_idx)
+                if ct0 is None or ct1 is None or ct0 < start_time or ct1 > end_time:
+                    continue
+                conf_t = _time_of(bars, s1.confirm_idx)
+                if conf_t is not None and conf_t <= cand_confirm_t:
+                    return None
+    return cand
 
 def build_causal_nesting(per_level):
     """D1: executable nesting. Descends only while each finer link is
