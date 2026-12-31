@@ -80,4 +80,6 @@
 - `tests/reviews/REVIEW-INDEX.md`：初版修正了 CR-006 行与 run 已运行事实不一致的问题；rebase 整合 CR-016（`edb6475`/`8d7bec0`）时冲突已按评审方结论解决——CR-001/002/004/005/006 已由 CR-016 **Verified**（run 52984163437，定向 33/33、全量 67/67、JUnit 0 skipped、CR-006 复算 MATCH），索引以 CR-016 口径为准，本节不再沿用“待评审读取”旧表述。
 - `.github/workflows/chanview-review-tests.yml`：落实 CR-016 非阻断维护提示，pytest 固定为 run 52984163437 实测的 `9.2.0`（`pytest==9.2.0`），保证跨时间复现同一运行器。
 
-验证（实现方本地）：全套 **67/67 通过**；`grep` 确认 `tests/test_*.py` 无 `if not …exists(): return` 静默跳过模式；`reproduce_cr006_impact.py` 退出 0、`RESULT: MATCH`。本提交（消除假通过 + pytest 固定）为 CR-016 Verified 代码 `249a4c9…` 之后的测试/工作流增强，其精确 SHA 的 Actions 运行证据见后续回填；新增改动在评审方复核前不自封状态，CR-016 既有 Verified 范围不变。
+验证（实现方本地）：全套 **67/67 通过**；`grep` 确认 `tests/test_*.py` 无 `if not …exists(): return` 静默跳过模式；`reproduce_cr006_impact.py` 退出 0、`RESULT: MATCH`。本提交（消除假通过 + pytest 固定）为 CR-016 Verified 代码 `249a4c9…` 之后的测试/工作流增强；新增改动在评审方复核前不自封状态，CR-016 既有 Verified 范围不变。
+
+**Actions 回填**：代码提交 `4a0313455f983798a56e4155a6497bcddbea203d`（含 `e93d0a8` 消除假通过与 `4a03134` 固定 `pytest==9.2.0`）推送后以完整 SHA 触发，run [52986130756](https://github.com/Giiioat/ChanView/actions/runs/52986130756) **completed / success**（head SHA 与输入 SHA 一致，两个 job 的 `Verify requested commit` 均通过）：`test` job 定向+全量 pytest 与 JUnit 上传全步骤 success；`cr006-reproduce` job 复算 success。产物 `chanview-review-test-results`（artifact `18337653238`，digest `sha256:88c684…5c9`，2651 bytes）。评审方仍须按 CR-015 §4 读取该 run 的 steps/日志/XML 后方可将本轮增强记为独立验证。
