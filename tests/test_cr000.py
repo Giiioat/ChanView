@@ -57,12 +57,16 @@ def test_cr001_real_series_all_segments_pass_gate():
         a = analyze(bars)
         for s in a.segments:
             assert _first_three_overlap(a.pens, s.pen_start), vars(s)
-    p = pathlib.Path("data_cache/sz002466_30m_sinaraw.csv")
-    if p.exists():
-        a = analyze(load_csv(str(p)))
-        for s in a.segments:
-            assert _first_three_overlap(a.pens, s.pen_start), vars(s)
-        assert a.issues == [], a.issues[:3]
+    # pinned copies under tests/reviews/assets/data survive a clean checkout
+    for rel in ("tests/reviews/assets/data/sz002466_30m_sinaraw.csv",
+                "data_cache/sz002466_30m_sinaraw.csv"):
+        p = pathlib.Path(rel)
+        if p.exists():
+            a = analyze(load_csv(str(p)))
+            for s in a.segments:
+                assert _first_three_overlap(a.pens, s.pen_start), vars(s)
+            assert a.issues == [], a.issues[:3]
+            break
 
 
 # ---------------------------------------------------------------- CR-002
@@ -99,9 +103,24 @@ def test_cr002_mixed_confirmed_plus_forming_contract():
     assert rows[0]["formal"] is True
 
 
+def test_cr002_all_unknown_or_forming_coarse_cannot_be_formal():
+    # CR-002 narrowed contract, mixed unknown+forming variant: a present
+    # but trendless coarse level is `forming`, a None level is `unknown`;
+    # with no usable coarse state the signal must not be formal.
+    from chanview.multilevel import build_formal_linkage
+    sig = SimpleNamespace(kind="buy3", side="buy", price=10.0, chart_idx=5, confirm_idx=5)
+    fine = _stub_analysis(signals=[sig])
+    rows = build_formal_linkage({"30m": fine, "daily": _stub_analysis(), "weekly": None})
+    assert len(rows) == 1
+    assert [s["state"] for s in rows[0]["coarser_states"]] == ["forming", "unknown"]
+    assert rows[0]["formal"] is False
+
+
 def test_cr002_real_series_no_all_forming_formal():
     import pathlib
-    p = pathlib.Path("data_cache/sz002466_30m_sinaraw.csv")
+    p = pathlib.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
+    if not p.exists():
+        p = pathlib.Path("data_cache/sz002466_30m_sinaraw.csv")
     if not p.exists():
         return
     from chanview.data import load_csv
@@ -160,12 +179,89 @@ def test_cr005_latest_known_posture_lifecycle():
     assert st["known_higher_center"] == 0  # diagnostic provenance retained
 
 
+def test_cr004_clean_bars_dedup_sort_and_row_drops():
+    # Deterministic cleaning ownership beyond the basic invalid-OHLC case:
+    # sorting, duplicate-timestamp keep-last, non-finite / non-positive /
+    # close-outside-range drops, and still-forming tail removal.
+    from chanview.sources import clean_bars
+    rows = [
+        Bar(0, "2026-01-07", 10.0, 11.0, 9.0, 10.5, 100),
+        Bar(1, "2026-01-05", 10.0, 11.0, 9.0, 10.5, 100),   # earlier revision
+        Bar(2, "2026-01-06", 10.0, 11.0, 9.0, 10.5, 100),
+        Bar(3, "2026-01-05", 20.0, 21.0, 19.0, 20.5, 200),  # keep-last revision
+        Bar(4, "2026-01-08", float("inf"), 11.0, 9.0, 10.5, 100),  # non-finite
+        Bar(5, "2026-01-09", 10.0, 11.0, 0.0, 10.5, 100),   # non-positive low
+        Bar(6, "2026-01-12", 10.0, 11.0, 9.0, 12.0, 100),   # close above high
+        Bar(7, "2099-01-05", 10.0, 11.0, 9.0, 10.5, 100),   # still-forming tail
+    ]
+    out, issues = clean_bars(rows, period="daily")
+    assert [(b.index, b.time, b.open) for b in out] == [
+        (0, "2026-01-05", 20.0), (1, "2026-01-06", 10.0), (2, "2026-01-07", 10.0)]
+    assert any("duplicate" in i for i in issues)
+    assert sum("dropped non-finite" in i for i in issues) == 1
+    assert sum("dropped invalid" in i for i in issues) == 2
+    assert any("still-forming tail" in i for i in issues)
+
+
+def test_cr005_real_pinned_series_latest_known_posture():
+    # Real-data counterpart to the synthetic lifecycle test: on the pinned
+    # 002466 30m series the first higher_consolidation becomes knowable
+    # exactly at its confirm_idx (494), is superseded by the next higher
+    # consolidation at 782, and is not knowable before confirmation.
+    import pathlib
+    from chanview.data import load_csv
+    from chanview.engine import analyze
+    from chanview.multilevel import level_state_at
+    p = pathlib.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
+    if not p.exists():
+        return
+    a = analyze(load_csv(str(p)))
+    assert a.trends[0]["type"] == "consolidation"
+    assert a.trends[1]["type"] == "higher_consolidation" and a.trends[1].get("higher_center") == 0
+    ci1 = a.segments[a.trends[1]["seg_range"][1]].confirm_idx
+    ci2 = a.segments[a.trends[2]["seg_range"][1]].confirm_idx
+    assert (ci1, ci2) == (494, 782), (ci1, ci2)
+    st = level_state_at(a, "30m", a.bars[ci1 - 1].time)
+    assert st["state"] == "consolidation" and st["known_higher_center"] is None
+    st = level_state_at(a, "30m", a.bars[ci1].time)
+    assert st["state"] == "higher_consolidation"
+    assert st["state_since_idx"] == ci1 and st["known_higher_center"] == 0
+    st = level_state_at(a, "30m", a.bars[ci2].time)
+    assert st["state"] == "higher_consolidation"
+    assert st["state_since_idx"] == ci2 and st["known_higher_center"] == 1
+
+
+def test_cr001_gate_skipped_skip_log_and_json_payload():
+    # Runtime end-to-end visibility: build_segments records the skipped
+    # candidate, and the shared server/CLI payload exposes count + detail.
+    import json
+    from chanview.cli import _to_json
+    from chanview.data import sample_bars
+    from chanview.engine import analyze, build_segments
+    pens = [_pen(0, "up", 100, 110), _pen(1, "down", 110, 90), _pen(2, "up", 90, 95),
+            _pen(3, "down", 95, 85), _pen(4, "up", 85, 130), _pen(5, "down", 130, 90),
+            _pen(6, "up", 90, 150), _pen(7, "down", 150, 110)]
+    log = []
+    build_segments(pens, skip_log=log)
+    assert log == [{"pen_start": 0, "direction": "up", "common_low": 100, "common_high": 95}]
+    bars = sample_bars(20)
+    a = analyze(bars)
+    a.gate_skipped = log
+    payload = _to_json(a, bars, "test")
+    assert payload["counts"]["gate_skipped"] == 1
+    assert payload["gate_skipped"] == [
+        {"pen_start": 0, "direction": "up", "common_low": 100, "common_high": 95}]
+    json.dumps(payload)  # must be JSON-serializable for /api/analyze
+
+
 # ---------------------------------------------------------------- CR-007
 def test_cr007_pen_endpoint_unchanged_envelope_diagnostic():
     import pathlib
     from chanview.data import load_csv
     from chanview.engine import analyze
-    p = pathlib.Path("data_cache/sz002466_qfq.csv")
+    p = pathlib.Path("tests/reviews/assets/data/sz002466_qfq.csv")
+    if not p.exists():
+        p = pathlib.Path("data_cache/sz002466_qfq.csv")
     if not p.exists():
         return
     a = analyze(load_csv(str(p)))
