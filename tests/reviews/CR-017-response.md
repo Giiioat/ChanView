@@ -10,6 +10,8 @@
 | §3.3 | `test_real_002466_cache_if_present` 名称含 `if_present`，但行为已是缺失即失败，名称误导 | 属实 | 改名为 `test_real_002466_pinned_fixture`（`tests/test_engine.py`），注释明示非可选；断言不变 |
 | §6 | 工作流注释“fixing the version keeps cross-time reproductions identical”表述过强；`ubuntu-latest` 镜像与 `python-version: "3.11"` 补丁仍浮动，pytest 间接依赖未锁 | 属实 | 注释改为准确口径：“固定 pytest 主包仅减少一个随时间变化的变量，不是完全可复现环境（runner 镜像仍浮动、传递依赖未锁）”；两个 job 的 Python 由 `"3.11"` 固定为实测的 `"3.11.18"` |
 
+远端自动 CI：`975e032…` 自动 `push` run 52989923292 success。
+
 ## 二、CR-018 后续状态核查（非 CR-017Finding，仅记录）
 
 - 远端已随 CR-018（`3856713`）启用 `push`/`pull_request` 自动触发，首次自动 run 52987375115 成功，本轮推送将再次实际触发（见回填）。
@@ -18,7 +20,7 @@
 ## 三、验证（实现方本地）
 
 - 全套 67/67 通过（含改名用例）；`reproduce_cr006_impact.py` 退出 0、`RESULT: MATCH`；工作流 YAML 解析通过。
-- 远端：本提交推送后自动 CI run（push 事件，精确 SHA）结果回填于本文件后续/索引；评审方读取前不升级状态。
+- 远端（已回填）：提交 `975e032d26f749e588c839890c4432e89bac0c29` 推送后自动触发 `push` run [52989923292](https://github.com/Giiioat/ChanView/actions/runs/52989923292)，**completed / success**，head SHA 与提交一致；`test`（含 Verify requested commit、安装、定向+全量、JUnit 上传）与 `cr006-reproduce` 两 job 全步骤 success；产物 `chanview-review-test-results`（id `18340345818`，2648 bytes，digest `sha256:be9844…284ab`）。评审方读取前不升级状态。
 
 ## 四、状态
 
