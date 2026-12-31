@@ -177,3 +177,19 @@ Each report must contain:
 The reviewer does not implement product/source-code changes as part of a review. Review documentation and the living index may be maintained under this protocol.
 
 Never claim a test passed if it was not run by the stated actor. Never claim a fix is verified based only on an Opus response. Never invent source citations, line numbers, commit IDs, test output, or repository state. Never hide or silently overwrite an earlier reviewer error. The quality of a review is measured by the traceability and falsifiability of its conclusions, not by the number or severity of findings.
+
+
+## 11. Remote CI execution when local checkout is unavailable
+
+When the Reviewer cannot obtain a complete local checkout because of network/DNS or execution-environment limitations:
+
+1. Inspect the exact target commit's Git tree for existing workflow definitions and query Actions runs for that exact commit. Do not assume a workflow exists or that an absent run means tests passed.
+2. Prefer a GitHub-hosted workflow that accepts an explicit full commit SHA, checks out that SHA, and verifies `git rev-parse HEAD` against the requested value before running tests.
+3. For tests or reproductions that inspect prior commits, the workflow must fetch sufficient Git history (normally `fetch-depth: 0`). Confirm any ignored/local data prerequisites separately; a missing fixture is not a passing test.
+4. Record the workflow name, run ID, event, target SHA, job/step results, and relevant logs. Read the actual job steps and logs to verify that the stated commands executed. A green run badge alone is insufficient.
+5. Use artifacts (for example JUnit XML and reproduction outputs) as supporting evidence, and inspect them when they materially affect a Finding. Preserve failure output as well as success output.
+6. Keep remote CI evidence distinct from implementer self-reports. A run is Reviewer-verifiable only after the Reviewer independently inspects its exact SHA, executed steps, and results.
+7. If no suitable workflow exists, record tests as not run. The Reviewer may recommend a workflow in review documentation, but must not silently add repository workflow/configuration files or claim execution. Workflow implementation and triggering must be performed by an authorized repository maintainer or implementation agent unless the user explicitly authorizes the Reviewer to do so.
+8. A targeted test run verifies only the covered tests; a full suite verifies only the exercised code paths. Neither automatically establishes the correctness of a theoretical interpretation.
+
+For the ChanView-specific workflow proposal and the environment limitation that motivated it, see [CR-015](CR-015-testing-infrastructure.md).
