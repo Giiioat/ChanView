@@ -146,8 +146,10 @@ def test_cr004_bar_hard_invariant_and_cleaning_ownership():
     # raise (no-op check removed); clean_bars centralizes the drop decision.
     bad = Bar(1, "2026-01-06", 99.0, 11.0, 10.0, 10.5, 100)
     good = Bar(0, "2026-01-05", 10.0, 11.0, 10.0, 10.5, 100)
+    from datetime import datetime
     from chanview.sources import clean_bars
-    out, issues = clean_bars([good, bad], period="daily")
+    # fixed `now` (CR-014): never depend on the real system clock
+    out, issues = clean_bars([good, bad], period="daily", now=datetime(2026, 1, 12, 16, 0))
     assert [b.time for b in out] == ["2026-01-05"]
     assert any("invalid" in i for i in issues)
     # boundary values are valid
@@ -183,6 +185,7 @@ def test_cr004_clean_bars_dedup_sort_and_row_drops():
     # Deterministic cleaning ownership beyond the basic invalid-OHLC case:
     # sorting, duplicate-timestamp keep-last, non-finite / non-positive /
     # close-outside-range drops, and still-forming tail removal.
+    from datetime import datetime
     from chanview.sources import clean_bars
     rows = [
         Bar(0, "2026-01-07", 10.0, 11.0, 9.0, 10.5, 100),
@@ -192,9 +195,11 @@ def test_cr004_clean_bars_dedup_sort_and_row_drops():
         Bar(4, "2026-01-08", float("inf"), 11.0, 9.0, 10.5, 100),  # non-finite
         Bar(5, "2026-01-09", 10.0, 11.0, 0.0, 10.5, 100),   # non-positive low
         Bar(6, "2026-01-12", 10.0, 11.0, 9.0, 12.0, 100),   # close above high
-        Bar(7, "2099-01-05", 10.0, 11.0, 9.0, 10.5, 100),   # still-forming tail
+        # still-forming relative to fixed `now` below (CR-014: no real-clock
+        # dependence; a 2026-01-13 daily bar ends 2026-01-13 15:00 > now)
+        Bar(7, "2026-01-13", 10.0, 11.0, 9.0, 10.5, 100),
     ]
-    out, issues = clean_bars(rows, period="daily")
+    out, issues = clean_bars(rows, period="daily", now=datetime(2026, 1, 12, 16, 0))
     assert [(b.index, b.time, b.open) for b in out] == [
         (0, "2026-01-05", 20.0), (1, "2026-01-06", 10.0), (2, "2026-01-07", 10.0)]
     assert any("duplicate" in i for i in issues)
@@ -231,27 +236,112 @@ def test_cr005_real_pinned_series_latest_known_posture():
     assert st["state_since_idx"] == ci2 and st["known_higher_center"] == 1
 
 
+def _cr001_synthetic_bars():
+    # Synthetic daily series whose FIRST pen trio has no positive-length
+    # common overlap (pen0 100->110, pen1 110->90, pen2 90->99: common
+    # [100, 99] is empty), so a genuine analyze() run must record a
+    # gate_skipped entry at pen_start 0. Verified against build_pens:
+    # pens up100-110 / down110-90 / up90-99 / down99-85 / ...
+    hl = [(106, 103), (103, 100), (106, 102), (110, 107), (108, 101),
+          (104, 96), (95, 90), (97, 93), (99, 97), (97, 92),
+          (93, 85), (95, 88), (102, 95), (100, 90), (94, 84),
+          (96, 87), (105, 98), (103, 95), (98, 88), (100, 92)]
+    return [Bar(i, f"2026-01-{i + 1:02d}", (h + l) / 2, float(h), float(l),
+                (h + l) / 2, 1000) for i, (h, l) in enumerate(hl)]
+
+
 def test_cr001_gate_skipped_skip_log_and_json_payload():
-    # Runtime end-to-end visibility: build_segments records the skipped
+    # Runtime visibility (unit level): build_segments records the skipped
     # candidate, and the shared server/CLI payload exposes count + detail.
+    # The full production chain (analyze() -> _to_json() -> HTTP handler,
+    # no manual field injection) is covered by
+    # test_cr001_analyze_to_json_chain_and_http_handler below (CR-014).
     import json
     from chanview.cli import _to_json
-    from chanview.data import sample_bars
-    from chanview.engine import analyze, build_segments
+    from chanview.engine import build_segments
     pens = [_pen(0, "up", 100, 110), _pen(1, "down", 110, 90), _pen(2, "up", 90, 95),
             _pen(3, "down", 95, 85), _pen(4, "up", 85, 130), _pen(5, "down", 130, 90),
             _pen(6, "up", 90, 150), _pen(7, "down", 150, 110)]
     log = []
     build_segments(pens, skip_log=log)
     assert log == [{"pen_start": 0, "direction": "up", "common_low": 100, "common_high": 95}]
-    bars = sample_bars(20)
-    a = analyze(bars)
-    a.gate_skipped = log
-    payload = _to_json(a, bars, "test")
+    # serializer half: a synthetic Analysis carrying the recorded entries
+    # (the real analyze()-produced field is asserted in the chain test)
+    from types import SimpleNamespace as _NS
+    stub = _NS(norm=[], fractals=[], pens=[], segments=[], centers=[],
+               signals=[], issues=[], trends=[], higher_centers=[], rules="t",
+               gate_skipped=log)
+    payload = _to_json(stub, _cr001_synthetic_bars(), "test")
     assert payload["counts"]["gate_skipped"] == 1
     assert payload["gate_skipped"] == [
         {"pen_start": 0, "direction": "up", "common_low": 100, "common_high": 95}]
     json.dumps(payload)  # must be JSON-serializable for /api/analyze
+
+
+def test_cr001_analyze_to_json_chain_and_http_handler():
+    # CR-014 required chain: analyze() itself produces gate_skipped (the
+    # test never assigns Analysis.gate_skipped), _to_json() transports it
+    # unchanged, and the real HTTP request handler (/api/analyze) exposes
+    # it in the response body. Data source is stubbed at server._bars_for
+    # so the test needs no network and no cache files; everything
+    # downstream of _bars_for is production code.
+    import io
+    import json
+    from chanview.cli import _to_json
+    from chanview.engine import analyze
+    bars = _cr001_synthetic_bars()
+    a = analyze(bars)
+    expected = [{"pen_start": 0, "direction": "up",
+                 "common_low": 100.0, "common_high": 99.0}]
+    assert a.gate_skipped == expected, a.gate_skipped
+    payload = _to_json(a, bars, "synthetic")
+    assert payload["counts"]["gate_skipped"] == 1
+    assert payload["gate_skipped"] == expected
+    json.dumps(payload)
+
+    # handler level: drive server.H.do_GET with a fake connection
+    import chanview.server as srv
+
+    class _FakeConn(io.BytesIO):
+        def sendall(self, data):  # socketserver writes via wfile
+            try:
+                self.write(data)
+            except Exception:
+                pass
+
+    class _FakeHandler(srv.H):
+        def __init__(self, path):
+            self.path = path
+            self.command = "GET"
+            self.request_version = "HTTP/1.1"
+            self.headers = {}
+            self.rfile = io.BytesIO()
+            self.wfile = _FakeConn()
+            self._status = None
+            self._headers = {}
+
+        def send_response(self, code, message=None):
+            self._status = code
+
+        def send_header(self, key, val):
+            self._headers[key] = val
+
+        def end_headers(self):
+            pass
+
+    orig = srv._bars_for
+    srv._bars_for = lambda code, count, use_cache_only=False, period="daily": (
+        bars, "test", {})
+    try:
+        h = _FakeHandler("/api/analyze?code=002466&period=daily&count=20")
+        h.do_GET()
+    finally:
+        srv._bars_for = orig
+    assert h._status == 200, h._status
+    body = h.wfile.getvalue().decode("utf-8")
+    data = json.loads(body)
+    assert data["counts"]["gate_skipped"] == 1, data.get("counts")
+    assert data["gate_skipped"] == expected, data.get("gate_skipped")
 
 
 # ---------------------------------------------------------------- CR-007

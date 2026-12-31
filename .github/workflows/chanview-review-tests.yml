@@ -1,0 +1,94 @@
+name: ChanView Review Tests
+
+# CR-015: exact-SHA manual workflow so a Reviewer can obtain independent
+# execution evidence without a local checkout. Trigger by hand, pass the
+# full commit SHA to test; the job fails loudly if the checked-out SHA
+# does not match the requested one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Full commit SHA to test"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify requested commit
+        env:
+          REQUESTED_COMMIT: ${{ inputs.commit }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          echo "requested: $REQUESTED_COMMIT"
+          echo "checked out: $actual"
+          test "$actual" = "$REQUESTED_COMMIT"
+
+      - name: Install test runner
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest
+
+      - name: Run focused review tests
+        run: |
+          python -m pytest -q --junitxml=results-focused.xml tests/test_cr000.py tests/test_cr003.py
+
+      - name: Run full test suite
+        run: |
+          python -m pytest -q --junitxml=results-full.xml
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chanview-review-test-results
+          path: |
+            results-focused.xml
+            results-full.xml
+          if-no-files-found: ignore
+
+  cr006-reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify requested commit
+        env:
+          REQUESTED_COMMIT: ${{ inputs.commit }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          echo "requested: $REQUESTED_COMMIT"
+          echo "checked out: $actual"
+          test "$actual" = "$REQUESTED_COMMIT"
+
+      # Pinned CSVs live in tests/reviews/assets/data/ (tracked), so no
+      # ignored data_cache/ input is required. The script exits 2
+      # (INCOMPLETE) if the before snapshot (51d50e8...) cannot be
+      # exported or a hash mismatches; that must fail this job rather
+      # than be shown green.
+      - name: Reproduce CR-006 before/after impact
+        run: |
+          python3 tests/reviews/assets/reproduce_cr006_impact.py
