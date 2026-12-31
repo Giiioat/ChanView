@@ -1,6 +1,6 @@
 # ChanView Review Index
 
-> Living overview of review reports and Finding status. Review reports are normally immutable historical records; update this index only when later evidence changes the assessment. A correction must disclose any superseded or unsupported conclusion.
+> Living overview of review reports and Finding status. Review reports are normally immutable historical records. The user explicitly requested consolidation of the post-ac62ab4 review documents into one CR-007 report; this exception and the retained evidence are recorded in that report.
 
 ## Governing review documents
 
@@ -18,9 +18,7 @@
 | CR-004 | [Original-text-only follow-up review](CR-004-follow-up-review.md) | 7b783402ef808998f59d78e50168c7e1f5fc678e | 99b68c787e78de48775d7e14ea8d55a18e2f9afb | Rewritten at the user's explicit instruction to remove prior project-agreement criteria. Reassesses CR-003 against original Lessons 65/67/71/72 and confirms the initial third-pen shortcut precondition mismatch. Tests not run. |
 | CR-005 | [Original-text-only independent follow-up review](CR-005-follow-up-review.md) | 7e122469d6b4c5f304ba65c477ff35d19475779d | 7e122469d6b4c5f304ba65c477ff35d19475779d | CR-003 remains Confirmed: the old threshold did not match Lesson 65's source-defined break relation. Reviewer tests not run. |
 | CR-006 | [Original-text-only independent follow-up review](CR-006-follow-up-review.md) | 51d50e8752d782e0e474af5ed5d0ef94331dd56f | 51d50e8752d782e0e474af5ed5d0ef94331dd56f | CR-003 remained Confirmed: Lesson-65 predicate was improved, but Lesson-71 §7 later-boundary outcomes were not handled. |
-| CR-007 | [Original-text-only independent follow-up review](CR-007-follow-up-review.md) | ac62ab4e06735bf020bd7d2c5e4a723ea023aae6 | ac62ab4e06735bf020bd7d2c5e4a723ea023aae6 | CR-003 downgraded to Needs Verification: both Lesson-71 §7 outcomes are statically implemented and have mirrored tests; reviewer tests not run. CR-006 coverage gap remains. |
-| CR-008 | [Independent re-review and validation attempt](CR-008-follow-up-review.md) | ac62ab4e06735bf020bd7d2c5e4a723ea023aae6 | 0a75a70941c6ab38ddb42c024e1abc00d951f66c | Re-reviewed the same code snapshot under the current protocol. Repository checkout/test execution was blocked by DNS; isolated helper/provenance reproductions ran but are not repository tests. CR-003 and CR-007 remain unverified; CR-006 remains a coverage gap. |
-| CR-009 | [Independent follow-up and test verification](CR-009-follow-up-review.md) | ac62ab4e06735bf020bd7d2c5e4a723ea023aae6 | 99fc628529068f93957fb29d9d11822df347fda9 | GitHub Actions hosted runner checked out exact code SHA ac62ab4... and ran the complete suite: 60 passed, 0 failed, 0 skipped. CR-003 and CR-007 upgraded to Verified; CR-006 remains Coverage Gap / Open. |
+| CR-007 | [Consolidated independent review](CR-007-follow-up-review.md) | ac62ab4e06735bf020bd7d2c5e4a723ea023aae6 | ac62ab4e06735bf020bd7d2c5e4a723ea023aae6 | 唯一保留的本轮审查报告。合并目标 SHA 的静态复核与 Actions 完整测试证据：CR-003、CR-007 Verified；CR-006 Coverage Gap / Open。按用户明确要求，将后续重复报告整理进本文件，并从当前目录移除 CR-008、CR-009 独立文件。|
 
 CR-003 is a stable Finding ID for the third-pen/turning-point state-machine issue, not the review-round number. Review-documentation commits are not implementation progress. Original PDF scans were not inspected; source-text evidence and its limitations are stated in each report.
 
