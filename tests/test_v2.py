@@ -528,3 +528,63 @@ def test_cr020_t1_same_day_sell_cancelled_not_deferred():
     r4 = _ce(bars, sigs2, start="2026-01-05")
     assert [t["side"] for t in r4["trades"]] == ["BUY", "SELL"], r4["trades"]
 
+
+# ---------------- CR-021: NEST-001 boundary / extension ----------------
+
+def _cr021_analysis(bars, segs, sigs, pens=(), centers=(), higher=()):
+    from types import SimpleNamespace
+    return SimpleNamespace(bars=bars, signals=sigs, segments=segs,
+                           pens=list(pens), centers=list(centers),
+                           higher_centers=list(higher))
+
+def test_cr021_nest001_straddling_segment_outside_extreme_not_imported():
+    from chanview.models import Signal, Segment, Pen
+    from chanview.multilevel import _find_causal_signal_in_span
+    # parent span = bars[3..9]; in-span bars trade 55..60, parent extreme 50 (down)
+    bars = [Bar(i, f"2026-01-{i+1:02d}", 58, 60, 55, 58, 100) for i in range(12)]
+    cand = Signal("divergence_bottom", "buy", 55.0, 8, 8, "cand", [], seg_index=1)
+    # straddling seg: trough 49 attained at idx2, BEFORE parent span
+    seg0 = Segment("down", 0, 1, 60.0, 49.0, 1, 7, 7, True)
+    seg0.peak_price = 60.0; seg0.trough_price = 49.0
+    seg1 = Segment("down", 2, 2, 58.0, 55.0, 5, 8, 8, True)
+    seg1.peak_price = 58.0; seg1.trough_price = 55.0
+    pens = [Pen("down", 0, 60.0, 49.0, 1, 2, 1, 2, 0, 0),
+            Pen("up", 1, 49.0, 56.0, 2, 5, 2, 5, 0, 0),
+            Pen("down", 2, 56.0, 55.0, 5, 8, 5, 8, 0, 0)]
+    a = _cr021_analysis(bars, [seg0, seg1], [cand], pens=pens)
+    got = _find_causal_signal_in_span(a, bars[3].time, bars[9].time,
+                                      "buy", 50.0, "down")
+    assert got is cand, got  # outside-span 49 must NOT falsify
+    # control: a genuine in-span break (bar6 low 48) DOES falsify
+    bars[6] = Bar(6, bars[6].time, 52, 54, 48, 52, 100)
+    got2 = _find_causal_signal_in_span(a, bars[3].time, bars[9].time,
+                                       "buy", 50.0, "down")
+    assert got2 is None, got2
+
+def test_cr021_nest001_center_extension_governed_by_confirm_time():
+    from chanview.models import Signal, Segment, Center
+    from chanview.multilevel import _find_causal_signal_in_span
+    cand = Signal("divergence_bottom", "buy", 55.0, 8, 10, "cand", [], seg_index=3)
+    def mkseg(i, s, e, lo, conf=None):
+        sg = Segment("down", i, i, 60.0, lo, s, e, e if conf is None else conf, True)
+        sg.peak_price = 60.0; sg.trough_price = lo
+        return sg
+    base = [mkseg(0, 1, 3, 54.0), mkseg(1, 3, 5, 56.0),
+            mkseg(2, 5, 7, 54.5), mkseg(3, 8, 10, 55.0)]
+    # extension center ending AT candidate segment, knowable by cand confirm (10<=10):
+    # falsifies under confirm-time governance (CR-021 Gap B), incl. higher centers
+    ext = Center(9, 54.0, 56.0, 0, 3, "down", level=1, relation_to_prev="expansion")
+    a = _cr021_analysis(_cr020_bars(12), base, [cand], higher=[ext])
+    # _cr020_bars has 6 bars; rebuild 12-bar axis
+    a.bars = [Bar(i, f"2026-01-{i+1:02d}", 58, 60, 55, 58, 100) for i in range(12)]
+    got = _find_causal_signal_in_span(a, a.bars[0].time, a.bars[11].time,
+                                      "buy", 50.0, "down")
+    assert got is None, got
+    # control: same extension knowable only AFTER candidate confirms (11>10) survives
+    base2 = [mkseg(0, 1, 3, 54.0), mkseg(1, 3, 5, 56.0),
+             mkseg(2, 5, 7, 54.5), mkseg(3, 8, 10, 55.0, conf=11)]
+    a2 = _cr021_analysis(a.bars, base2, [cand], higher=[ext])
+    got2 = _find_causal_signal_in_span(a2, a.bars[0].time, a.bars[11].time,
+                                       "buy", 50.0, "down")
+    assert got2 is cand, got2
+

@@ -115,6 +115,14 @@ def _find_causal_signal_in_span(analysis, start_time, end_time, side, parent_ext
     cand_confirm_t = _time_of(bars, cand.confirm_idx)
     if parent_extreme_price is not None and cand_confirm_t is not None:
         segs = getattr(analysis, "segments", []) or []
+        # CR-021 Gap A: boundary-straddling segments must not import an
+        # extreme attained outside the parent span. Segment stores only
+        # whole-segment peak/trough, so recompute in-span extreme from
+        # in-span bars + in-span pen endpoints for partial overlaps.
+        _pidx = [k for k, b in enumerate(bars) if start_time <= b.time <= end_time]
+        _plo = _pidx[0] if _pidx else None
+        _phi = _pidx[-1] if _pidx else None
+        _pens = getattr(analysis, "pens", []) or []
         for seg in segs:
             if not getattr(seg, "confirmed", True):
                 continue
@@ -124,15 +132,36 @@ def _find_causal_signal_in_span(analysis, start_time, end_time, side, parent_ext
             seg_conf_t = _time_of(bars, seg.confirm_idx)
             if seg_conf_t is None or seg_conf_t > cand_confirm_t:
                 continue
-            if parent_direction == "up" and seg.high > parent_extreme_price:
+            if st_t >= start_time and en_t <= end_time:
+                _shi, _slo = seg.high, seg.low
+            else:
+                if _plo is None:
+                    continue
+                _lk = max(seg.start_chart_idx, _plo); _hk = min(seg.end_chart_idx, _phi)
+                _hs = [bars[k].high for k in range(_lk, _hk + 1)]
+                _ls = [bars[k].low for k in range(_lk, _hk + 1)]
+                for _pen in _pens[seg.pen_start:seg.pen_end + 1]:
+                    if _plo <= _pen.start_chart_idx <= _phi:
+                        _hs.append(_pen.start_price); _ls.append(_pen.start_price)
+                    if _plo <= _pen.end_chart_idx <= _phi:
+                        _hs.append(_pen.end_price); _ls.append(_pen.end_price)
+                if not _hs:
+                    continue
+                _shi, _slo = max(_hs), min(_ls)
+            if parent_direction == "up" and _shi > parent_extreme_price:
                 return None
-            if parent_direction == "down" and seg.low < parent_extreme_price:
+            if parent_direction == "down" and _slo < parent_extreme_price:
                 return None
         cand_seg = cand.seg_index if cand.seg_index is not None else len(segs)
         for centers in (getattr(analysis, "centers", []) or [],
                         getattr(analysis, "higher_centers", []) or []):
             for c in centers:
-                if c.seg_end >= cand_seg or c.seg_end >= len(segs):
+                # CR-021 Gap B: governance is confirm-time based, not index
+                # based. A center (incl. extension ending at/after cand_seg)
+                # falsifies only if ALL constituent segments lie inside the
+                # parent span AND its last segment was knowable by
+                # cand_confirm_t; otherwise it cannot retroactively falsify.
+                if c.seg_end >= len(segs) or c.seg_start < 0:
                     continue
                 s0, s1 = segs[c.seg_start], segs[c.seg_end]
                 ct0 = _time_of(bars, s0.start_chart_idx); ct1 = _time_of(bars, s1.end_chart_idx)
