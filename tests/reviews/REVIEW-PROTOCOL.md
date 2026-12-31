@@ -193,3 +193,18 @@ When the Reviewer cannot obtain a complete local checkout because of network/DNS
 8. A targeted test run verifies only the covered tests; a full suite verifies only the exercised code paths. Neither automatically establishes the correctness of a theoretical interpretation.
 
 For the ChanView-specific workflow proposal and the environment limitation that motivated it, see [CR-015](CR-015-testing-infrastructure.md).
+
+## 12. Automatic CI triggers and review boundary
+
+The repository workflow `.github/workflows/chanview-review-tests.yml` is configured to run on:
+- every push to `develop`;
+- every pull request targeting `develop`;
+- manual `workflow_dispatch` with a required full commit SHA.
+
+For automatic events, both jobs use `github.sha` as the requested commit. For manual runs, they use the supplied `inputs.commit`. Each job checks out that exact SHA with full Git history and verifies `git rev-parse HEAD` before executing.
+
+The workflow runs the focused review tests, the full pytest suite, and the CR-006 before/after reproduction. JUnit XML is uploaded as an artifact even when tests fail, where available.
+
+**CI is an automated test gate, not an independent code/theory review.** A green run does not close Findings, establish theoretical correctness, or replace the review lifecycle in §7. Every material implementation change still requires a separate Reviewer assessment bound to the exact code SHA.
+
+The `develop` branch must have branch protection/rules configured by a repository administrator before these checks become merge-blocking. At minimum, require both job checks from `ChanView Review Tests` (`test` and `cr006-reproduce`) before merging. Until that repository setting is enabled, the workflow reports failures but GitHub does not prevent a direct push or merge. The PR trigger must also be observed on an actual PR before its end-to-end behavior is considered independently exercised.
