@@ -195,15 +195,42 @@ def test_cr006_para7_outcome2_later_breaks_middle_start():
         assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction, segs[0].confirmed) == (0, 10, d, False)
 
 
+def test_cr006_para7_outcome2_restored_pen_observable_effect():
+    # CR-007/CR-006 coverage: prove the retroactively restored middle pen
+    # (P5) observably changes the standard feature sequence. With P5, the
+    # down elements are P1,P3+P5(merged),P7,P9,P11 and P9 is a top fractal
+    # with no gap to its predecessor -> Lesson-67 case 1 ends the old
+    # segment at turning pen 8 (confirm_idx 119). Without P5, P3+P7 merge
+    # instead and the same fractal would be a gapped case 2. Mirrored too.
+    from chanview.engine import _FE, _std_feature, _feat_fractal
+    tail = [pen(8, "up", 106, 142), pen(9, "down", 142, 132), pen(10, "up", 132, 137),
+            pen(11, "down", 137, 120), pen(12, "up", 120, 130)]
+    seq = _para7_base() + tail
+    elems = [_FE(seq[i].high, seq[i].low, i, i) for i in (1, 3, 5, 7, 9, 11)]
+    std = _std_feature(elems, "up")
+    assert [(e.high, e.low, e.first_pen, e.last_pen) for e in std] == [
+        (110, 105, 1, 1), (120, 105, 3, 5), (135, 106, 7, 7),
+        (142, 132, 9, 9), (137, 120, 11, 11)]
+    assert _feat_fractal(std, "up") == 3
+    for s, d in ((seq, "up"), (_mirror(seq), "down")):
+        assert _reverse_confirm(s, 4, d, seg_start=0) == ("abort", 8)
+        segs = build_segments(s)
+        assert (segs[0].pen_start, segs[0].pen_end, segs[0].direction,
+                segs[0].confirmed, segs[0].confirm_idx) == (0, 8, d, True, 119)
+        assert (segs[1].pen_start, segs[1].pen_end, segs[1].confirmed) == (9, 11, False)
+
+
 def test_cr006_para7_equality_is_not_a_break():
     # User ruling: strict break only. Later pen ending exactly at P5's
     # end (105) or start (140) does not resolve the para-7 pending state.
+    # CR-007: mirrored (downward) direction asserted as well.
     for tail in ([pen(8, "up", 106, 130), pen(9, "down", 130, 105)],
                  [pen(8, "up", 106, 140), pen(9, "down", 140, 120)]):
-        seq = _para7_base() + tail
-        assert _reverse_confirm(seq, 4, "up", seg_start=0) == ("undecided", None)
-        segs = build_segments(seq)
-        assert segs[0].confirmed is False
+        for seq, d in ((_para7_base() + tail, "up"),
+                       (_mirror(_para7_base() + tail), "down")):
+            assert _reverse_confirm(seq, 4, d, seg_start=0) == ("undecided", None)
+            segs = build_segments(seq)
+            assert segs[0].confirmed is False and segs[0].pen_end == 4
 
 
 def test_cr005_equality_break_and_middle_pen_suspension():
