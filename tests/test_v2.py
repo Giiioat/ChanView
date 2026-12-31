@@ -49,11 +49,11 @@ def test_signals_carry_seg_index():
 
 
 def test_multilevel_nesting_and_linkage_shapes():
-    p = pathlib.Path("data_cache/sz002466_30m_sinaraw.csv")
-    if p.exists():
-        b30 = load_csv(str(p))
-    else:
-        b30 = sample_bars(600)
+    # pinned fixture (tracked) replaces ignored data_cache; never condition
+    # the exercised series on a possibly-absent cache file
+    p = pathlib.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
+    assert p.exists(), f"pinned fixture missing: {p}"
+    b30 = load_csv(str(p))
     b30 = _reindex([b for b in b30][-1200:])
     bd = _reindex(aggregate_bars(b30, "daily"))
     bw = _reindex(aggregate_bars(bd, "weekly"))
@@ -246,9 +246,8 @@ def test_d1_causal_nesting_executable_time():
     from chanview.data import load_csv
     from chanview.sources import aggregate_bars
     from chanview.multilevel import analyze_multi
-    p = _pl.Path("data_cache/sz002466_30m_sinaraw.csv")
-    if not p.exists():
-        return
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
+    assert p.exists(), f"pinned fixture missing: {p} (silent return would fake-pass)"
     b30 = [Bar(i,b.time,b.open,b.high,b.low,b.close,b.volume) for i,b in enumerate(load_csv(str(p))[-1200:])]
     bd = aggregate_bars(b30, "daily"); bw = aggregate_bars(bd, "weekly")
     res = analyze_multi({"30m":b30,"daily":bd,"weekly":bw})
@@ -293,8 +292,8 @@ def test_f1_generic_backtest_cache_only():
     import pathlib as _pl
     from chanview.backtest import run_generic
     from chanview.data import load_csv
-    p=_pl.Path("data_cache/sz002466_30m_sinaraw.csv")
-    if not p.exists(): return
+    p=_pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
+    assert p.exists(), f"pinned fixture missing: {p} (silent return would fake-pass)"
     bars=load_csv(str(p))[-1200:]
     bars=[Bar(i,b.time,b.open,b.high,b.low,b.close,b.volume) for i,b in enumerate(bars)]
     out,warm,a=run_generic(code="002466",period="30m",start=bars[600].time[:10],bars=bars,slippage_bps=5,limit_pct=None)
@@ -312,11 +311,22 @@ def test_e1_at_truncation():
 
 
 def test_g2_scan_codes_cache():
-    from chanview.server import scan_codes
+    # scan_codes fetches via _bars_for (cache/network); inject pinned bars
+    # at that boundary so the test is hermetic and can never silent-return.
+    # Missing pinned fixture must fail loudly.
     import pathlib as _pl
-    if not _pl.Path("data_cache/sz002466_qfq.csv").exists(): return
-    rows=scan_codes(["002466"],period="daily",count=640)
-    assert rows and rows[0]["code"]=="002466" and "posture" in rows[0]
+    from chanview.data import load_csv as _load
+    import chanview.server as _srv
+    _p = _pl.Path("tests/reviews/assets/data/sz002466_qfq.csv")
+    assert _p.exists(), f"pinned fixture missing: {_p}"
+    _daily = _load(str(_p))
+    _orig = _srv._bars_for
+    _srv._bars_for = lambda code, count, use_cache_only=False, period="daily": (_daily, "pinned", {})
+    try:
+        rows = _srv.scan_codes(["002466"], period="daily", count=640)
+    finally:
+        _srv._bars_for = _orig
+    assert rows and rows[0]["code"] == "002466" and "posture" in rows[0]
 
 
 # ---------------- H2 strict-recursion prototype ----------------

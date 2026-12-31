@@ -57,16 +57,14 @@ def test_cr001_real_series_all_segments_pass_gate():
         a = analyze(bars)
         for s in a.segments:
             assert _first_three_overlap(a.pens, s.pen_start), vars(s)
-    # pinned copies under tests/reviews/assets/data survive a clean checkout
-    for rel in ("tests/reviews/assets/data/sz002466_30m_sinaraw.csv",
-                "data_cache/sz002466_30m_sinaraw.csv"):
-        p = pathlib.Path(rel)
-        if p.exists():
-            a = analyze(load_csv(str(p)))
-            for s in a.segments:
-                assert _first_three_overlap(a.pens, s.pen_start), vars(s)
-            assert a.issues == [], a.issues[:3]
-            break
+    # pinned copies under tests/reviews/assets/data survive a clean checkout;
+    # missing pinned data must FAIL, never silently pass (sample series only).
+    p = pathlib.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
+    assert p.exists(), f"pinned fixture missing: {p}"
+    a = analyze(load_csv(str(p)))
+    for s in a.segments:
+        assert _first_three_overlap(a.pens, s.pen_start), vars(s)
+    assert a.issues == [], a.issues[:3]
 
 
 # ---------------------------------------------------------------- CR-002
@@ -119,10 +117,7 @@ def test_cr002_all_unknown_or_forming_coarse_cannot_be_formal():
 def test_cr002_real_series_no_all_forming_formal():
     import pathlib
     p = pathlib.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
-    if not p.exists():
-        p = pathlib.Path("data_cache/sz002466_30m_sinaraw.csv")
-    if not p.exists():
-        return
+    assert p.exists(), f"pinned fixture missing: {p} (silent return would fake-pass)"
     from chanview.data import load_csv
     from chanview.sources import aggregate_bars
     from chanview.multilevel import analyze_multi
@@ -218,8 +213,7 @@ def test_cr005_real_pinned_series_latest_known_posture():
     from chanview.engine import analyze
     from chanview.multilevel import level_state_at
     p = pathlib.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
-    if not p.exists():
-        return
+    assert p.exists(), f"pinned fixture missing: {p} (silent return would fake-pass)"
     a = analyze(load_csv(str(p)))
     assert a.trends[0]["type"] == "consolidation"
     assert a.trends[1]["type"] == "higher_consolidation" and a.trends[1].get("higher_center") == 0
@@ -350,10 +344,7 @@ def test_cr007_pen_endpoint_unchanged_envelope_diagnostic():
     from chanview.data import load_csv
     from chanview.engine import analyze
     p = pathlib.Path("tests/reviews/assets/data/sz002466_qfq.csv")
-    if not p.exists():
-        p = pathlib.Path("data_cache/sz002466_qfq.csv")
-    if not p.exists():
-        return
+    assert p.exists(), f"pinned fixture missing: {p} (silent return would fake-pass)"
     a = analyze(load_csv(str(p)))
     pen = a.pens[24]
     # endpoint definition unchanged (Lesson 65/67)

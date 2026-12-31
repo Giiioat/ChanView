@@ -78,9 +78,10 @@ def test_csv_rejects_bad_rows():
 
 def test_real_002466_cache_if_present():
     import pathlib
-    p=pathlib.Path("data_cache/sz002466_qfq.csv")
-    if p.exists():
-        from chanview.data import load_csv
-        a=analyze(load_csv(str(p)))
-        assert len(a.pens)>=10 and len(a.segments)>=3
-        assert a.issues==[]
+    # pinned fixture (tracked) replaces ignored data_cache; missing must fail
+    p=pathlib.Path("tests/reviews/assets/data/sz002466_qfq.csv")
+    assert p.exists(), f"pinned fixture missing: {p} (conditional body would fake-pass)"
+    from chanview.data import load_csv
+    a=analyze(load_csv(str(p)))
+    assert len(a.pens)>=10 and len(a.segments)>=3
+    assert a.issues==[]
