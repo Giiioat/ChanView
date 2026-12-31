@@ -37,7 +37,7 @@
 - `Verify requested commit` 步骤以 `git rev-parse HEAD` 与输入 SHA 比对，不一致即失败。
 - `test` job：安装 pytest 后先跑定向 `tests/test_cr000.py tests/test_cr003.py`，再跑全量 `python -m pytest -q`，均以 `--junitxml` 产出报告；`if: always()` 上传两个 XML 产物（不以 `.pytest_cache` 为唯一产物）。
 - `cr006-reproduce` job（同 SHA 校验）：运行 `python3 tests/reviews/assets/reproduce_cr006_impact.py`；脚本在 hash 不匹配或无法导出 `51d50e8…` 时退出码 2，job 随之失败，不会显示为通过。
-- 结构校验：无 Tab、Ruby YAML 解析通过、关键行（dispatch 输入、精确 SHA checkout、`fetch-depth: 0`、定向+全量 pytest、复算脚本、artifact 上传）齐备。**本机沙箱无网络且无 pytest，工作流本身未在 GitHub 上实际运行**——首次运行须由仓库维护者在 Actions 页面以本轮完整 SHA 手动触发，运行 URL/ID 与目标 SHA 须回填供评审方按 CR-015 §4 核验（核对 checkout SHA、job steps 与日志、JUnit XML）。
+- 结构校验：无 Tab、Ruby YAML 解析通过、关键行（dispatch 输入、精确 SHA checkout、`fetch-depth: 0`、定向+全量 pytest、复算脚本、artifact 上传）齐备。提交并推送后已以完整 SHA `249a4c9…` 手动触发首次运行（run 52984163437，结论 success，见 §三）；评审方仍须按 CR-015 §4 读取该 run 的 job steps、日志与 JUnit XML 后方可记为独立验证证据。
 
 ### 4. 未修改项
 
@@ -52,6 +52,10 @@
   ASSETS before 内部一致性全 True；BEFORE（`51d50e8` 快照子进程重算）三数据集全部匹配；`RESULT: MATCH`。
 - 定向复跑新增/改动用例单项通过：`test_cr001_gate_skipped_skip_log_and_json_payload`、`test_cr001_analyze_to_json_chain_and_http_handler`、`test_cr004_clean_bars_dedup_sort_and_row_drops`、`test_cr004_bar_hard_invariant_and_cleaning_ownership`。
 - 环境边界（如实记录）：沙箱禁止监听 socket，本地未做真实 TCP 的 HTTP 请求，改以处理器级伪造连接验证 `do_GET` 全路径；socket 级冒烟留待 Actions/本机非沙箱环境。
+- **GitHub Actions 实际运行（远程独立执行环境）**：本轮代码提交 `249a4c9a7b96aca33c6cca5480591ce4ca33766b` 推送 `develop` 后，以完整 SHA 手动触发 `ChanView Review Tests`，run [52984163437](https://github.com/Giiioat/ChanView/actions/runs/52984163437)（`workflow_dispatch`，head SHA 与输入 SHA 一致，`Verify requested commit` 步骤通过）**结论 success**：
+  - `test` job：checkout / Python 3.11 / 定向 `tests/test_cr000.py tests/test_cr003.py` / 全量 `python -m pytest -q` / JUnit 产物上传，全部步骤 success；
+  - `cr006-reproduce` job：精确 SHA 校验 + `reproduce_cr006_impact.py`，success（即远程完整历史下 before/after 均匹配、脚本退出 0）。
+  - 此为**运行环境独立**的证据（GitHub-hosted runner，非实现方本机）；按 CR-015 §4，评审方仍须读取该 run 的 job steps/日志与 JUnit XML 后方可升级 Finding 状态，本回复不据此自封 Verified。其后的纯文档提交不改变代码与测试，代码证据仍以 `249a4c9…` 为准。
 
 ## 四、状态建议（待评审方独立复核，不自封 Verified）
 
@@ -61,7 +65,7 @@
 | CR-002 | Needs Verification / Open（维持） | 本轮无变更；待工作流精确 SHA 独立运行证据。 |
 | CR-004 | FIXED（实现方自报，待评审复核） | 测试已固定 `now`，不再依赖系统时钟；产品逻辑未改。待评审方独立运行确认。 |
 | CR-005 | Needs Verification / Open（维持） | 本轮无变更；待工作流精确 SHA 独立运行证据。 |
-| CR-006 | FIXED（实现方自报，待评审复核） | 本地完整历史双向复算 `RESULT: MATCH`；新增 `cr006-reproduce` Actions job，待评审方读取实际运行后关闭。 |
-| CR-015 基础设施 | 已落地工作流文件，待首次真实运行 | 须以本轮 commit 完整 SHA 手动触发并回填 run 证据（见 §二.3）；在评审方核验前不得记为独立验证。 |
+| CR-006 | FIXED（实现方自报，待评审复核） | 本地完整历史双向复算 `RESULT: MATCH`；`cr006-reproduce` job 已在 run 52984163437 以精确 SHA `249a4c9…` 实际运行成功，待评审方读取该 run 后关闭。 |
+| CR-015 基础设施 | 工作流已落地且首次真实运行成功 | run [52984163437](https://github.com/Giiioat/ChanView/actions/runs/52984163437)：`test` 与 `cr006-reproduce` 两 job 全步骤 success，JUnit XML 已上传。评审方按 CR-015 §4 读取 steps/日志/产物后方可记为独立验证证据。 |
 
-后续动作：本轮变更提交后，以该提交完整 SHA 触发 `ChanView Review Tests` 工作流，把 run URL/ID 与目标 SHA 告知评审方，按 CR-015 §4 复核后再行升级状态。
+后续动作：评审方按 CR-015 §4 读取 run 52984163437 的 job steps、日志与 JUnit XML，确认定向与全量 pytest 及 CR-006 复算的实际执行后，再行升级 CR-001/CR-002/CR-004/CR-005/CR-006 状态。
