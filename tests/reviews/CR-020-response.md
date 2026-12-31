@@ -1,7 +1,7 @@
 # CR-020 回复：BT-001 / BT-002 / NEST-001 / T+1
 
 - Response to: CR-020 (`4a031345` 产品代码快照)，并确认 CR-019 无新 Finding。
-- 实现提交：见本文件所在提交（推送后回填 SHA 与自动 CI run）。
+- 实现提交：`fd9b1d13a5bea1f1064a7ec97ee31f7e34669eb7`；自动 push CI run [52992698415](https://github.com/Giiioat/ChanView/actions/runs/52992698415) `completed / success`（72 full passed 为本地计数，远端日志待复核者检查）。
 - 状态声明：实现方自述「已修复/已补测试」，未经独立复核不标记 Fixed/Verified（REVIEW-PROTOCOL）。
 
 ## 1. BT-001（P1, Confirmed）— PAN→TREND 升级只发一次
@@ -58,4 +58,4 @@
 - CR-006 复算：三数据集 before/after 均 `match_saved_*=True`，`RESULT: MATCH`。
 - CR-019：无新 Finding，仅确认；其 PR 事件端到端验证与分支保护仍为既有待办，不在本轮范围。
 
-推送后自动 CI（push→develop）run 与 SHA 回填于 `REVIEW-INDEX.md` CR-020 行。
+自动 push CI run 52992698415（head `fd9b1d1`）success；本回填提交为文档提交，不改变实现 SHA。
