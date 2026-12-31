@@ -220,6 +220,71 @@ def test_cr006_para7_outcome2_restored_pen_observable_effect():
         assert (segs[1].pen_start, segs[1].pen_end, segs[1].confirmed) == (9, 11, False)
 
 
+def _para7_divergent_seq():
+    # 19-pen outcome-2 sequence where omitting the restored middle pen P5
+    # changes the FINAL segment output (verified negative control): with
+    # restoration the old segment ends at pen 8 (confirmed at 139, then a
+    # confirmed down segment 9..15); without it the old segment runs to
+    # pen 18 unconfirmed. Found by search; truncated to the shortest
+    # prefix (19 pens) that already diverges.
+    return _para7_base() + [pen(8, "up", 106, 147), pen(9, "down", 147, 142),
+            pen(10, "up", 142, 147), pen(11, "down", 147, 130),
+            pen(12, "up", 130, 141), pen(13, "down", 141, 122),
+            pen(14, "up", 122, 137), pen(15, "down", 137, 121),
+            pen(16, "up", 121, 131), pen(17, "down", 131, 128),
+            pen(18, "up", 128, 148)]
+
+
+def test_cr006_para7_outcome2_production_path_spy_and_negative_control():
+    # CR-010/CR-011 closure: observe the PRODUCTION build_segments path
+    # (spy on _std_feature) proving the restored P5 enters its elems and
+    # merges with P3, then prove restoration is necessary by an omission
+    # negative control whose final segment output genuinely differs.
+    import chanview.engine as eng
+    orig = eng._std_feature
+    seq = _para7_divergent_seq()
+    expected_normal = {
+        "up": [(0, 8, "up", True, 139), (9, 15, "down", True, 189), (16, 18, "up", False, 189)],
+        "down": [(0, 8, "down", True, 139), (9, 15, "up", True, 189), (16, 18, "down", False, 189)],
+    }
+    expected_omit = {
+        "up": [(0, 18, "up", False, 189)],
+        "down": [(0, 18, "down", False, 189)],
+    }
+    def summarize(segs):
+        return [(s.pen_start, s.pen_end, s.direction, s.confirmed, s.confirm_idx) for s in segs]
+    for s, d in ((seq, "up"), (_mirror(seq), "down")):
+        calls = []
+        def spy(elems, seg_dir):
+            snap = [(e.high, e.low, e.first_pen, e.last_pen) for e in elems]
+            out = orig(elems, seg_dir)
+            calls.append((seg_dir, snap, [(e.high, e.low, e.first_pen, e.last_pen) for e in out]))
+            return out
+        eng._std_feature = spy
+        try:
+            segs = build_segments(s)
+        finally:
+            eng._std_feature = orig
+        # production-path observation: some call received P5 (first_pen 5)
+        # in elems for this segment direction and merged it into the
+        # element spanning first_pen 3..last_pen 5.
+        assert any(seg_dir == d and any(fp == 5 for (_, _, fp, _) in snap)
+                   and (3, 5) in [(fp, lp) for (_, _, fp, lp) in out]
+                   for seg_dir, snap, out in calls), calls
+        assert summarize(segs) == expected_normal[d]
+        # negative control: filtering P5 out of every production
+        # _std_feature input must change the final output.
+        def omit5(elems, seg_dir):
+            return orig([e for e in elems if e.first_pen != 5], seg_dir)
+        eng._std_feature = omit5
+        try:
+            segs_omit = build_segments(s)
+        finally:
+            eng._std_feature = orig
+        assert summarize(segs_omit) == expected_omit[d]
+        assert summarize(segs_omit) != summarize(segs)
+
+
 def test_cr006_para7_equality_is_not_a_break():
     # User ruling: strict break only. Later pen ending exactly at P5's
     # end (105) or start (140) does not resolve the para-7 pending state.

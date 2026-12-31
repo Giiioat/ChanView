@@ -1,0 +1,24 @@
+{
+  "purpose": "Pinned CSV inputs for CR-006 before/after impact reproduction",
+  "sample600": "Deterministic chanview.data.sample_bars(600); no external file required",
+  "before_code_sha": "51d50e8752d782e0e474af5ed5d0ef94331dd56f",
+  "after_code_sha": "ac62ab4e06735bf020bd7d2c5e4a723ea023aae6",
+  "files": [
+    {
+      "dataset": "daily",
+      "path": "tests/reviews/assets/data/sz002466_qfq.csv",
+      "source_cache_path": "data_cache/sz002466_qfq.csv",
+      "sha256": "3d9abac0aa261e6f612f856759e60c1bf00e130fdd5eb603743b073b1b05e2fd",
+      "bytes": 27691,
+      "rows_excluding_header": 641
+    },
+    {
+      "dataset": "30m",
+      "path": "tests/reviews/assets/data/sz002466_30m_sinaraw.csv",
+      "source_cache_path": "data_cache/sz002466_30m_sinaraw.csv",
+      "sha256": "49166804a278bd9c353f4f5b206b48aa8fd0a381921357b758b7930a9dc81d0b",
+      "bytes": 285467,
+      "rows_excluding_header": 5000
+    }
+  ]
+}
