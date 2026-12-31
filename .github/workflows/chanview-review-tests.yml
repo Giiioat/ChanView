@@ -1,11 +1,16 @@
 name: ChanView Review Tests
 
-# CR-015: exact-SHA manual workflow so a Reviewer can obtain independent
-# execution evidence without a local checkout. Trigger by hand, pass the
-# full commit SHA to test; the job fails loudly if the checked-out SHA
-# does not match the requested one.
+# CR-015: exact-SHA test workflow.
+# Pushes to develop and PRs targeting develop run automatically against
+# the event SHA. Reviewers can also dispatch a run for any full commit SHA.
 
 on:
+  push:
+    branches:
+      - develop
+  pull_request:
+    branches:
+      - develop
   workflow_dispatch:
     inputs:
       commit:
@@ -23,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ inputs.commit || github.sha }}
           fetch-depth: 0
 
       - uses: actions/setup-python@v5
@@ -32,7 +37,7 @@ jobs:
 
       - name: Verify requested commit
         env:
-          REQUESTED_COMMIT: ${{ inputs.commit }}
+          REQUESTED_COMMIT: ${{ inputs.commit || github.sha }}
         run: |
           actual="$(git rev-parse HEAD)"
           echo "requested: $REQUESTED_COMMIT"
@@ -70,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ inputs.commit || github.sha }}
           fetch-depth: 0
 
       - uses: actions/setup-python@v5
@@ -79,7 +84,7 @@ jobs:
 
       - name: Verify requested commit
         env:
-          REQUESTED_COMMIT: ${{ inputs.commit }}
+          REQUESTED_COMMIT: ${{ inputs.commit || github.sha }}
         run: |
           actual="$(git rev-parse HEAD)"
           echo "requested: $REQUESTED_COMMIT"
