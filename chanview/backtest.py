@@ -6,11 +6,16 @@ Rules:
   (kind+chart_idx) exists -> proves the signal was knowable at that time.
 - Start flat with cash at 2026-01-01. Buy kinds enter, sell kinds exit.
   T+1: cannot sell on same trading day as buy. Lot=100 shares.
-  Order validity (CR-020 open question, resolved as CANCELLATION):
-  a pending order executes only at the next bar's open. If a sell's
-  execution bar is still the buy day, that sell order is CANCELLED, not
-  deferred to the next trading day; a fresh sell signal is required.
-  Symmetrically a pending order never survives past its execution bar.
+  Order validity (user decision DEFER, CR-023, 2027-01-01; supersedes the
+    CR-020 CANCELLATION proposal):
+    a pending order executes at the next bar's open. If a sell's execution
+    bar is still the buy day, T+1 blocks the fill and the sell order is
+    DEFERRED: it stays pending and is retried at each subsequent bar open
+    until it fills (including past limit-locked/suspended bars, i.e. the
+    first tradable bar on/after the next trading day). A deferred sell is
+    never replaced by later signals; the first sell signal stands. Other
+    pending orders keep the one-shot rule: a single attempt at the
+    execution bar, then expiry.
   Fees: commission 0.025% (min 5), stamp 0.05% on sell. No extra slippage
   beyond next-open execution.
 - Prices adjusted to qfq by daily factor qfq_close/raw_close (Sina daily
@@ -109,27 +114,36 @@ def causal_execute(bars, signals, start="2026-01-01", cash0=1_000_000.0):
     cash, shares, buy_day = cash0, 0, None
     trades, equity = [], []
     pending = None  # (side, reason_signal, exec_bar)
+    sell_deferred = False  # CR-023 DEFER: a T+1-blocked sell stays pending
     for i in range(start_i, len(bars)):
         # execute pending at this bar's open
         if pending is not None:
             side, sig, _ = pending
             px = bars[i].open
             day = bars[i].time[:10]
+            filled = False
             if side == "buy" and shares == 0:
                 qty = int(cash / px // 100 * 100)
                 if qty >= 100:
                     fee = max(5.0, qty * px * 0.00025)
                     cash -= qty * px + fee; shares = qty; buy_day = day
                     trades.append({"side":"BUY","exec_bar":i,"time":bars[i].time,"price":px,"qty":qty,"fee":round(fee,2),"signal":sig.kind,"signal_bar":sig.chart_idx,"confirm_bar":sig.confirm_idx,"reason":sig.title})
+                    filled = True
             elif side == "sell" and shares > 0:
                 if day != buy_day:  # T+1
                     fee = max(5.0, shares * px * 0.00025) + shares * px * 0.0005
                     cash += shares * px - fee
                     trades.append({"side":"SELL","exec_bar":i,"time":bars[i].time,"price":px,"qty":shares,"fee":round(fee,2),"signal":sig.kind,"signal_bar":sig.chart_idx,"confirm_bar":sig.confirm_idx,"reason":sig.title})
                     shares = 0; buy_day = None
-            pending = None
+                    filled = True
+                else:
+                    sell_deferred = True  # CR-023: DEFER, retry next bars
+            if filled or side != "sell" or shares == 0:
+                pending = None; sell_deferred = False
+            # else: deferred sell stays pending, retried at next bar open
         # collect signals confirmed at this bar (knowable only after close -> pending for next bar)
-        if i in by_confirm:
+        # CR-023: a deferred sell is never replaced by later signals.
+        if pending is None and i in by_confirm:
             cands = by_confirm[i]
             sells = [s for s in cands if s.kind in SELL_KINDS]
             buys = [s for s in cands if s.kind in BUY_KINDS]
@@ -229,23 +243,38 @@ def causal_execute_events(bars, events, start="2026-01-01", cash0=1_000_000.0,
     for e in events: by_disc.setdefault(e["discovery_idx"],[]).append(e)
     cash, shares, buy_day = cash0, 0, None
     trades=[]; pending=None; blocked=[]; equity=[]
+    sell_deferred=False  # CR-023 DEFER: T+1-blocked sell stays pending
     for i in range(start_i, len(eb)):
         if pending is not None:
             ev, side = pending; day=eb[i].time[:10]
             ref = eb[i-1].close if i > 0 else None
             px = _exec_price(eb[i], side, slippage_bps, ref, limit_pct, blocked)
+            filled=False; defer=False
             if px is not None:
                 if side=="buy" and shares==0:
                     qty=int(cash/px//100*100)
                     if qty>=100:
                         fee=max(5.0,qty*px*0.00025); cash-=qty*px+fee; shares=qty; buy_day=day
                         trades.append({"side":"BUY","exec_bar":i,"time":eb[i].time,"price":px,"qty":qty,"fee":round(fee,2),"signal":ev["kind"],"signal_bar":ev["chart_idx"],"confirm_bar":ev["discovery_idx"],"reason":ev["title"]})
-                elif side=="sell" and shares>0 and day!=buy_day:
-                    fee=max(5.0,shares*px*0.00025)+shares*px*0.0005; cash+=shares*px-fee
-                    trades.append({"side":"SELL","exec_bar":i,"time":eb[i].time,"price":px,"qty":shares,"fee":round(fee,2),"signal":ev["kind"],"signal_bar":ev["chart_idx"],"confirm_bar":ev["discovery_idx"],"reason":ev["title"]})
-                    shares=0; buy_day=None
-            pending=None
-        if i in by_disc:
+                        filled=True
+                elif side=="sell" and shares>0:
+                    if day!=buy_day:
+                        fee=max(5.0,shares*px*0.00025)+shares*px*0.0005; cash+=shares*px-fee
+                        trades.append({"side":"SELL","exec_bar":i,"time":eb[i].time,"price":px,"qty":shares,"fee":round(fee,2),"signal":ev["kind"],"signal_bar":ev["chart_idx"],"confirm_bar":ev["discovery_idx"],"reason":ev["title"]})
+                        shares=0; buy_day=None; filled=True
+                    else:
+                        sell_deferred=True; defer=True  # CR-023 DEFER
+            elif side=="sell" and shares>0:
+                # Blocked bar (limit-locked/suspended). A sell that was
+                # already deferred by T+1 keeps retrying past blocked bars
+                # (first tradable bar); a fresh sell keeps one-shot rule.
+                if sell_deferred:
+                    defer=True
+            if filled or not defer:
+                pending=None; sell_deferred=False
+            # else CR-023: deferred sell stays pending, retried next bar
+        # CR-023: a deferred sell is never replaced by later signals.
+        if pending is None and i in by_disc:
             cands=by_disc[i]; sells=[e for e in cands if e["cat"]=="sell"]; buys=[e for e in cands if e["cat"]=="buy"]
             pans=[e for e in cands if e["kind"] in PAN_BOTTOM]
             if shares>0 and sells: pending=(sells[0],"sell")

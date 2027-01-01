@@ -495,10 +495,12 @@ def test_cr020_nest001_new_center_before_candidate_invalidates():
                                       "buy", 50.0, "down")
     assert got is None, got
 
-def test_cr020_t1_same_day_sell_cancelled_not_deferred():
-    from chanview.backtest import causal_execute_events
+def test_cr023_t1_same_day_sell_deferred_to_next_day():
+    # CR-023 user decision: DEFER (supersedes CR-020 CANCELLATION proposal).
     # buy discovery at bar0 -> fill bar1 (2026-01-05); sell discovery at
-    # bar1 -> execution bar2 same day 2026-01-05 => cancelled (CR-020 §11.6)
+    # bar1 -> execution bar2 same day 2026-01-05 => T+1 blocks same day,
+    # sell DEFERRED and filled at bar3 (next trading day first bar open).
+    from chanview.backtest import causal_execute_events
     bars = [Bar(0, "2026-01-05 10:00:00", 10, 11, 9, 10, 100),
             Bar(1, "2026-01-05 10:30:00", 10, 11, 9, 10, 100),
             Bar(2, "2026-01-05 11:00:00", 10, 11, 9, 10, 100),
@@ -508,22 +510,41 @@ def test_cr020_t1_same_day_sell_cancelled_not_deferred():
            {"kind": "sell1", "side": "sell", "cat": "sell", "price": 10.0,
             "chart_idx": 1, "discovery_idx": 1, "title": "s", "evidence": []}]
     r = causal_execute_events(bars, evs, start="2026-01-05")
-    buys = [t for t in r["trades"] if t["side"] == "BUY"]
-    sells = [t for t in r["trades"] if t["side"] == "SELL"]
-    assert len(buys) == 1 and buys[0]["exec_bar"] == 1
-    assert sells == [], r["trades"]  # cancelled, NOT deferred to bar3
-    assert r["shares"] > 0
+    assert [t["side"] for t in r["trades"]] == ["BUY", "SELL"], r["trades"]
+    sell = [t for t in r["trades"] if t["side"] == "SELL"][0]
+    assert sell["exec_bar"] == 3 and sell["price"] == 12.0, sell
+    assert r["shares"] == 0
+    # shorter series ending same day: deferred sell never fills, still holding
+    r_short = causal_execute_events(bars[:3], evs, start="2026-01-05")
+    assert [t["side"] for t in r_short["trades"]] == ["BUY"], r_short["trades"]
+    assert r_short["shares"] > 0
     # positive control: sell discovered bar2 -> exec bar3 next day -> fills
     evs2 = [dict(evs[0]), dict(evs[1], discovery_idx=2)]
     r2 = causal_execute_events(bars, evs2, start="2026-01-05")
     assert [t["side"] for t in r2["trades"]] == ["BUY", "SELL"], r2["trades"]
-    # second executor causal_execute follows the same cancellation rule (§11.6)
+    # a later sell signal must NOT replace the deferred (first) sell
+    evs3 = evs + [{"kind": "sell2", "side": "sell", "cat": "sell", "price": 10.0,
+                   "chart_idx": 2, "discovery_idx": 2, "title": "s2", "evidence": []}]
+    r3b = causal_execute_events(bars, evs3, start="2026-01-05")
+    assert [t["signal"] for t in r3b["trades"]] == ["buy1", "sell1"], r3b["trades"]
+    # deferred sell retries past a limit-locked next-day bar (first tradable)
+    bars_lim = [bars[0], bars[1], bars[2],
+                Bar(3, "2026-01-06 10:00:00", 9.0, 9.0, 9.0, 9.0, 1000),
+                Bar(4, "2026-01-06 10:30:00", 12, 13, 11, 12, 100)]
+    # ref close for bar3 is bar2 close=10; limit_down 10% -> lim 9.0, px 9.0 blocked
+    r_lim = causal_execute_events(bars_lim, evs, start="2026-01-05", limit_pct=0.10)
+    assert [t["side"] for t in r_lim["trades"]] == ["BUY", "SELL"], r_lim["trades"]
+    assert r_lim["trades"][-1]["exec_bar"] == 4, r_lim["trades"]
+    assert r_lim["blocked_count"] >= 1, r_lim["blocked"]
+    # second executor causal_execute follows the same DEFER rule (§11.6)
     from chanview.models import Signal as _S
     from chanview.backtest import causal_execute as _ce
     sigs = [_S("buy1", "buy", 10.0, 0, 0, "b"), _S("sell1", "sell", 10.0, 1, 1, "s")]
     r3 = _ce(bars, sigs, start="2026-01-05")
-    assert [t["side"] for t in r3["trades"]] == ["BUY"], r3["trades"]
-    assert r3["shares"] > 0
+    assert [t["side"] for t in r3["trades"]] == ["BUY", "SELL"], r3["trades"]
+    assert r3["trades"][-1]["exec_bar"] == 3 and r3["shares"] == 0, r3["trades"]
+    r3s = _ce(bars[:3], sigs, start="2026-01-05")
+    assert [t["side"] for t in r3s["trades"]] == ["BUY"] and r3s["shares"] > 0, r3s["trades"]
     sigs2 = [_S("buy1", "buy", 10.0, 0, 0, "b"), _S("sell1", "sell", 10.0, 2, 2, "s")]
     r4 = _ce(bars, sigs2, start="2026-01-05")
     assert [t["side"] for t in r4["trades"]] == ["BUY", "SELL"], r4["trades"]
