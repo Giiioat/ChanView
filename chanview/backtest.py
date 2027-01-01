@@ -29,12 +29,21 @@ from .models import Bar
 from .engine import analyze
 
 # Trading profile v2 (spec 10.3): pan-divergence is an exit/wait signal,
-# NOT an unconditional buy. Weekly pan-divergence exception is handled by
-# the caller only for weekly data; on intraday/daily it never buys.
+# NOT an unconditional buy. CR-026 (user decision 2027-01-01): the weekly
+# exception is now explicit opt-in via ``weekly_pan_bottom_as_buy`` (default
+# False). Only when enabled AND the signal level is ``weekly`` is a
+# pan_divergence_bottom classified as a buy; on every other level (and by
+# default everywhere) it stays exit/wait.
 BUY_KINDS = {"buy1", "buy2", "buy3", "divergence_bottom"}
 SELL_KINDS = {"sell1", "sell2", "sell3", "pan_divergence_top", "divergence_top"}
-# pan_divergence_bottom: exit/wait only (if holding, treated as sell-side caution)
+# pan_divergence_bottom: exit/wait only (if holding, treated as sell-side caution),
+# unless weekly_pan_bottom_as_buy is enabled for weekly-level signals (CR-026).
 PAN_BOTTOM = {"pan_divergence_bottom"}
+
+
+def _pan_bottom_is_buy(level, weekly_pan_bottom_as_buy=False):
+    """CR-026 predicate: weekly-level pan bottom buys only when opted in."""
+    return bool(weekly_pan_bottom_as_buy) and level == "weekly"
 
 def load_adjusted_30m(raw30="data_cache/sz002466_30m_sinaraw.csv",
                       raw_daily="data_cache/sz002466_daily_sinaraw.csv",
@@ -182,7 +191,7 @@ def prefix_audit(bars, signals, executed_confirm_bars):
     return results
 
 
-def discover_causal_signals(bars, start_i):
+def discover_causal_signals(bars, start_i, weekly_pan_bottom_as_buy=False, level=None):
     """Strict causal discovery: scan prefixes bars[:i+1] for i>=start_i.
     A signal is recorded only at the first prefix where it appears
     (discovery_idx). Seeded with signals already known before start_i.
@@ -222,7 +231,9 @@ def discover_causal_signals(bars, start_i):
                 upgraded.add(key); seen[key] = [s.kind, prev_idx]
             else:
                 seen[key] = [s.kind, i]
-            if s.kind in PAN_BOTTOM: cat = "wait"  # spec 10.3: exit/wait, never unconditional buy
+            if s.kind in PAN_BOTTOM:
+                # spec 10.3 / CR-026: exit/wait, except weekly opt-in buy
+                cat = "buy" if _pan_bottom_is_buy(level, weekly_pan_bottom_as_buy) else "wait"
             elif s.kind in BUY_KINDS: cat = "buy"
             elif s.kind in SELL_KINDS: cat = "sell"
             else: cat = s.side
@@ -276,7 +287,7 @@ def causal_execute_events(bars, events, start="2026-01-01", cash0=1_000_000.0,
         # CR-023: a deferred sell is never replaced by later signals.
         if pending is None and i in by_disc:
             cands=by_disc[i]; sells=[e for e in cands if e["cat"]=="sell"]; buys=[e for e in cands if e["cat"]=="buy"]
-            pans=[e for e in cands if e["kind"] in PAN_BOTTOM]
+            pans=[e for e in cands if e["kind"] in PAN_BOTTOM and e.get("cat") != "buy"]
             if shares>0 and sells: pending=(sells[0],"sell")
             elif shares>0 and pans: pending=(pans[0],"sell")  # 10.3: exit/wait, not buy
             elif shares==0 and buys: pending=(buys[0],"buy")
@@ -286,7 +297,8 @@ def causal_execute_events(bars, events, start="2026-01-01", cash0=1_000_000.0,
     return {"trades":trades,"final_cash":cash,"shares":shares,"final_value":final_value,"return":final_value/cash0-1,"start_i":start_i,"start_time":eb[start_i].time,
             "equity_curve": equity, "metrics": metrics, "blocked": blocked, "blocked_count": len(blocked)}
 
-def discover_multilevel_signals(bars_by_level, start_time, profile="standard", **_kw):
+def discover_multilevel_signals(bars_by_level, start_time, profile="standard",
+                                weekly_pan_bottom_as_buy=False, **_kw):
     """F1: causal multi-level events. Uses D1 executable nesting chains and
     D2 formal linkage on prefix-truncated levels. Event discovery_idx is
     expressed on the backbone (30m if present else coarsest available) bar
@@ -318,9 +330,16 @@ def discover_multilevel_signals(bars_by_level, start_time, profile="standard", *
         for r in res.get("formal_linkage",[]):
             if not r.get("formal"):
                 continue
-            if r["kind"] in PAN_BOTTOM: continue
-            cat = "buy" if r["side"]=="buy" else "sell"
-            if r["kind"] not in BUY_KINDS and r["kind"] not in SELL_KINDS: continue
+            if r["kind"] in PAN_BOTTOM:
+                if not _pan_bottom_is_buy(r.get("level"), weekly_pan_bottom_as_buy):
+                    continue
+                cat = "buy"
+            elif r["kind"] in BUY_KINDS:
+                cat = "buy"
+            elif r["kind"] in SELL_KINDS:
+                cat = "sell"
+            else:
+                continue
             events.append({"kind":r["kind"],"side":r["side"],"cat":cat,"price":r["price"],
                            "chart_idx":bb_idx_at_or_after(r["chart_time"]),"chart_time":r["chart_time"],
                            "discovery_idx":bb_idx_at_or_after(r["confirm_time"]),"discovery_time":r["confirm_time"],
@@ -336,7 +355,8 @@ def discover_multilevel_signals(bars_by_level, start_time, profile="standard", *
 
 def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=None, cash0=1_000_000.0,
                 buy_kinds=None, sell_kinds=None, slippage_bps=0.0, limit_pct=None, use_cache_only=False,
-                bars=None, exec_bars=None, multilevel=False, bars_by_level=None, profile="standard"):
+                bars=None, exec_bars=None, multilevel=False, bars_by_level=None, profile="standard",
+                weekly_pan_bottom_as_buy=False):
     """F1/F2 generalized causal backtest for any code/period/profile.
     Prices: analysis bars (qfq structure) drive discovery; exec_bars (raw
     point-in-time) drive fills. If exec_bars omitted they equal bars except
@@ -371,12 +391,12 @@ def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=Non
             # passing the Bar list as `profile`, silently skipping D2 events.
             # warm has no role in discovery (discovery uses bars_by_level);
             # profile is now an explicit keyword (default standard).
-            events,res=discover_multilevel_signals(bars_by_level,start,profile=profile)
+            events,res=discover_multilevel_signals(bars_by_level,start,profile=profile,weekly_pan_bottom_as_buy=weekly_pan_bottom_as_buy)
             # indices are on backbone axis; executor indexes exec_bars which caller keeps aligned to backbone
             exec_res=causal_execute_events(exec_bars,events,start=start,cash0=cash0,slippage_bps=slippage_bps,limit_pct=limit_pct)
             a=res["levels"].get("30m") or next(iter(res["levels"].values()))
         else:
-            events=discover_causal_signals(warm,start_i)
+            events=discover_causal_signals(warm,start_i,weekly_pan_bottom_as_buy=weekly_pan_bottom_as_buy,level=period)
             exec_res=causal_execute_events(exec_bars,events,start=start,cash0=cash0,slippage_bps=slippage_bps,limit_pct=limit_pct)
             a=analyze(warm)
         audit=[]
@@ -388,7 +408,8 @@ def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=Non
         si=exec_res["start_i"]; bench=exec_bars[-1].close/exec_bars[si].open-1 if exec_bars else 0
         out={"code":code,"level":period,"start":start,"warmup":warmup_from,"source":src,"multilevel":bool(multilevel),
              "multilevel_profile":profile if multilevel else None,
-             "profile":{"buy_kinds":sorted(BUY_KINDS),"sell_kinds":sorted(SELL_KINDS),"slippage_bps":slippage_bps,"limit_pct":limit_pct,"multilevel_profile":profile if multilevel else None},
+             "weekly_pan_bottom_as_buy":bool(weekly_pan_bottom_as_buy),
+             "profile":{"buy_kinds":sorted(BUY_KINDS),"sell_kinds":sorted(SELL_KINDS),"slippage_bps":slippage_bps,"limit_pct":limit_pct,"multilevel_profile":profile if multilevel else None,"weekly_pan_bottom_as_buy":bool(weekly_pan_bottom_as_buy)},
              "bars_total_warm":len(warm),"engine_full_summary_only":{"pens":len(a.pens),"segments":len(a.segments),"centers":len(a.centers),"signals_total_full":len(a.signals)},
              "issues":a.issues,"trades":exec_res["trades"],"final_value":exec_res["final_value"],"final_cash":exec_res["final_cash"],
              "open_shares":exec_res["shares"],"return":exec_res["return"],"bench_buyhold_return":bench,
@@ -401,6 +422,7 @@ def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=Non
 
 def multilevel_backtest(code="002466", start="2026-01-01", cash0=1_000_000.0,
                         slippage_bps=0.0, limit_pct=None, profile="standard",
+                        weekly_pan_bottom_as_buy=False,
                         bars_by_level=None, chain_fn=None, exec_bars=None,
                         backbone=None, sources=None):
     """CR-024 (user decision, backbone-axis execution): multi-level causal
@@ -429,7 +451,8 @@ def multilevel_backtest(code="002466", start="2026-01-01", cash0=1_000_000.0,
                                limit_pct=limit_pct, bars=bb,
                                exec_bars=exec_bars if exec_bars is not None else bb,
                                multilevel=True, bars_by_level=bars_by_level,
-                               profile=profile)
+                               profile=profile,
+                               weekly_pan_bottom_as_buy=weekly_pan_bottom_as_buy)
     out["execution_axis"] = backbone
     out["backbone"] = backbone
     out["level_sources"] = sources or {}

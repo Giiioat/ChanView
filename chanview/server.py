@@ -171,17 +171,19 @@ class H(BaseHTTPRequestHandler):
                 # CR-024: multilevel=1 -> D1/D2 causal events on backbone axis.
                 multilevel = (q.get("multilevel") or ["0"])[0] in ("1", "true", "True")
                 profile = (q.get("profile") or ["standard"])[0]
+                weekly_pan = (q.get("weekly_pan_bottom_as_buy") or ["0"])[0] in ("1", "true", "True")
                 if multilevel:
                     from .backtest import multilevel_backtest
                     out, _warm, _a = multilevel_backtest(
                         code=code, start=start, cash0=cash0,
-                        slippage_bps=slip, limit_pct=limit_pct, profile=profile)
+                        slippage_bps=slip, limit_pct=limit_pct, profile=profile,
+                        weekly_pan_bottom_as_buy=weekly_pan)
                     src = out.get("level_sources", {})
                 else:
                     from .backtest import run_generic
                     bars, src, _q = _bars_for(code, 5000, period=period)
-                    out, _warm, _a = run_generic(code=code, period=period, start=start, cash0=cash0, bars=bars, slippage_bps=slip, limit_pct=limit_pct)
-                summary = {k: out.get(k) for k in ("code","level","start","return","final_value","final_cash","open_shares","bench_buyhold_return","metrics","blocked_count","bars_total_warm","multilevel","multilevel_profile","execution_axis","backbone","level_sources","levels")}
+                    out, _warm, _a = run_generic(code=code, period=period, start=start, cash0=cash0, bars=bars, slippage_bps=slip, limit_pct=limit_pct, weekly_pan_bottom_as_buy=weekly_pan)
+                summary = {k: out.get(k) for k in ("code","level","start","return","final_value","final_cash","open_shares","bench_buyhold_return","metrics","blocked_count","bars_total_warm","multilevel","multilevel_profile","execution_axis","backbone","level_sources","levels","weekly_pan_bottom_as_buy")}
                 summary["trades"] = out.get("trades", [])
                 if not multilevel:
                     summary["source"] = src

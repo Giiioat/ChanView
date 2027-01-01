@@ -705,3 +705,61 @@ def test_cr024_multilevel_backtest_backbone_axis_and_entrypoints():
     finally:
         ml.analyze_multi = orig_multi
 
+
+# ---------------- CR-026: weekly pan-bottom exception (opt-in) ----------------
+
+def test_cr026_weekly_pan_bottom_as_buy_opt_in():
+    import chanview.backtest as bt
+    from chanview.models import Signal as _S
+    from types import SimpleNamespace as _NS
+    # predicate + level gating
+    assert bt._pan_bottom_is_buy("weekly", True) is True
+    assert bt._pan_bottom_is_buy("weekly", False) is False
+    assert bt._pan_bottom_is_buy("daily", True) is False
+    assert bt._pan_bottom_is_buy("30m", True) is False
+    assert bt._pan_bottom_is_buy(None, True) is False
+    bars = _cr020_bars(4)
+    # single-level discovery: weekly+opt-in => buy cat; weekly default / daily => wait
+    def fake(blist):
+        return _NS(signals=[_S("pan_divergence_bottom", "buy", 10, 0, 0, "pan")])
+    orig = bt.analyze; bt.analyze = fake
+    try:
+        ev_w = bt.discover_causal_signals(bars, 0, weekly_pan_bottom_as_buy=True, level="weekly")
+        ev_w0 = bt.discover_causal_signals(bars, 0, level="weekly")
+        ev_d = bt.discover_causal_signals(bars, 0, weekly_pan_bottom_as_buy=True, level="daily")
+    finally:
+        bt.analyze = orig
+    assert ev_w and ev_w[0]["cat"] == "buy", ev_w
+    assert ev_w0 and ev_w0[0]["cat"] == "wait", ev_w0
+    assert ev_d and ev_d[0]["cat"] == "wait", ev_d
+    # executor: cat=buy pan-bottom(event) buys when flat; cat=wait never buys
+    buy_ev = [{"kind": "pan_divergence_bottom", "side": "buy", "cat": "buy",
+               "price": 10.0, "chart_idx": 0, "discovery_idx": 0, "title": "w", "evidence": []}]
+    r = bt.causal_execute_events(bars, buy_ev, start="2026-01-01")
+    assert [t["side"] for t in r["trades"]] == ["BUY"] and r["trades"][0]["exec_bar"] == 1, r["trades"]
+    wait_ev = [dict(buy_ev[0], cat="wait")]
+    r0 = bt.causal_execute_events(bars, wait_ev, start="2026-01-01")
+    assert r0["trades"] == [], r0["trades"]
+    # multilevel D2: weekly pan-bottom included only with opt-in
+    import chanview.multilevel as ml
+    fake_a = _fake_a = _NS(pens=[], segments=[], centers=[], signals=[], issues=[])
+    fake_res = {"levels": {"30m": fake_a}, "causal_nesting": [],
+                "formal_linkage": [{"level": "weekly", "kind": "pan_divergence_bottom",
+                                    "side": "buy", "price": 10.0,
+                                    "chart_time": bars[1].time, "confirm_time": bars[2].time,
+                                    "formal": True, "evidence": ["t"]}]}
+    orig_multi = ml.analyze_multi; ml.analyze_multi = lambda b: fake_res
+    try:
+        ev_off, _ = bt.discover_multilevel_signals({"30m": bars}, bars[0].time)
+        ev_on, _ = bt.discover_multilevel_signals({"30m": bars}, bars[0].time, weekly_pan_bottom_as_buy=True)
+    finally:
+        ml.analyze_multi = orig_multi
+    assert [e for e in ev_off if e["kind"] == "pan_divergence_bottom"] == []
+    on = [e for e in ev_on if e["kind"] == "pan_divergence_bottom"]
+    assert on and on[0]["cat"] == "buy", ev_on
+    # run_generic metadata records the flag (default False)
+    out, _w, _a = bt.run_generic(code="002466", period="weekly", start="2026-01-01",
+                                 bars=bars, weekly_pan_bottom_as_buy=True)
+    assert out["weekly_pan_bottom_as_buy"] is True
+    assert out["profile"]["weekly_pan_bottom_as_buy"] is True
+
