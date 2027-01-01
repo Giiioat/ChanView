@@ -367,6 +367,21 @@ def test_h2_recursive_units_partition_segments():
         assert u.seg_end >= u.seg_start
 
 
+def test_cr025_h2_recursive_stays_isolated():
+    # CR-025 user decision: H2 prototype must not be wired into production
+    # modules (/api/multi, linkage, backtest). Guard by source scan.
+    import pathlib
+    pkg = pathlib.Path("chanview")
+    offenders = []
+    for p in sorted(pkg.glob("*.py")):
+        if p.name == "recursive.py":
+            continue
+        text = p.read_text(encoding="utf-8")
+        if "recursive" in text or "build_recursive" in text:
+            offenders.append(p.name)
+    assert offenders == [], f"H2 leaked into production modules: {offenders}"
+
+
 def test_h2_merge_only_pure_links():
     from chanview.recursive import _merge_same_direction, Unit
     def mk(kind, direction, s0, s1):
