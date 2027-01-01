@@ -15,6 +15,18 @@ let CURSOR_TIME=null; // E1 shared cursor across charts (bar time string)
 let MULTI=null;       // last /api/multi payload
 const LEVELS_ORDER=['1m','5m','30m','daily','weekly'];
 const $=id=>document.getElementById(id);
+function clearFailedLoad(msg){
+  // CR-032 UI-001: an error response must not leave the previous period's
+  // chart visible under the new period selection. Clear data + replay
+  // state + canvas so the failure state matches the current request.
+  DATA=null; TOTAL=0; CUR=null; VIEW=null; HOVER=null;
+  clearTimeout(stepTimer);
+  const cv=$('chart');
+  if(cv){ const ctx=cv.getContext('2d'); if(ctx) ctx.clearRect(0,0,cv.width,cv.height); }
+  const meta=$('meta'); if(meta) meta.textContent='加载失败：当前周期无数据（旧图已清除）';
+  const lab=$('replayLab'); if(lab) lab.textContent='已显示 0/0 根';
+  const info=$('info'); if(info) info.textContent='错误: '+msg;
+}
 async function load(upto, atTime){
   if(atTime) CURSOR_TIME=atTime;
   const seq=++LOAD_SEQ;
@@ -23,7 +35,7 @@ async function load(upto, atTime){
   const url=`/api/analyze?code=${encodeURIComponent(code)}&count=${count}&period=${period}`+(CURSOR_TIME?`&at=${encodeURIComponent(CURSOR_TIME)}`:(upto?`&upto=${upto}`:''));
   const r=await fetch(url); const d=await r.json();
   if(seq!==LOAD_SEQ) return; // stale replay response, ignore
-  if(d.error){$('info').textContent='错误: '+d.error;return;}
+  if(d.error){clearFailedLoad(d.error);return;}
   DATA=d; draw(); renderInfo();
   // total_bars is pre-truncation length: slider max must stay at total so dragging
   // back then forward again works (bug was max=d.bars collapsing after truncation).

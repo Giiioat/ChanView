@@ -104,11 +104,19 @@ class H(BaseHTTPRequestHandler):
                 elif upto is not None:
                     bars = bars[:int(upto)]
                 if not bars:
+                    # CR-032 §3.3: distinguish the three empty causes instead
+                    # of always claiming the cut predates the first bar.
                     # e.g. a shared cursor time from another period predates
-                    # this period's first bar (count-limited fetch window):
-                    # explain instead of IndexError in _to_json/analyze.
-                    cut = at if at is not None else (f"upto={upto}" if upto is not None else "")
-                    return self._send(200, json.dumps({"error": f"该时刻({cut})早于 {period} 周期首根K线，区间为空；请切换周期时清除同步游标或选择更晚时刻（来源={src}，共 {total_bars} 根）", "code": code, "period": period, "at": at}, ensure_ascii=False))
+                    # this period's first bar (count-limited fetch window).
+                    if total_bars == 0:
+                        _err = f"{period} 周期无可用K线，区间为空（来源={src}）"
+                    elif at is not None:
+                        _err = f"该时刻({at})早于 {period} 周期首根K线，区间为空；请切换周期时清除同步游标或选择更晚时刻（来源={src}，共 {total_bars} 根）"
+                    elif upto is not None:
+                        _err = f"upto={upto} 截断后区间为空（{period} 周期共 {total_bars} 根，来源={src}）"
+                    else:
+                        _err = f"{period} 周期区间为空（来源={src}，共 {total_bars} 根）"
+                    return self._send(200, json.dumps({"error": _err, "code": code, "period": period, "at": at}, ensure_ascii=False))
                 a = analyze(bars)
                 payload = _to_json(a, bars, f"{code}@{src}")
                 payload["quote"] = quote
@@ -193,7 +201,7 @@ class H(BaseHTTPRequestHandler):
                 cash0 = float((q.get("cash0") or ["1000000"])[0])
                 slip = float((q.get("slippage_bps") or ["0"])[0])
                 limit_pct = (q.get("limit_pct") or [None])[0]
-                limit_pct = float(limit_pct) if limit_pct not in (None, "", "none") else None
+                limit_pct = float(limit_pct) if limit_pct not in (None, "", "none", "auto") else ("auto" if limit_pct == "auto" else None)
                 # CR-024: multilevel=1 -> D1/D2 causal events on backbone axis.
                 multilevel = (q.get("multilevel") or ["0"])[0] in ("1", "true", "True")
                 profile = (q.get("profile") or ["standard"])[0]

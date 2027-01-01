@@ -92,6 +92,87 @@ def compute_metrics(trades, equity_values, cash0=1_000_000.0):
             "win_rate": (wins / closed) if closed else None,
             "num_trades": len(trades)}
 
+def limit_pct_for_code(code, is_st=False, listing_trading_days=None):
+    """CR-032 gate-2 trading-rule table (A-share daily price limits).
+
+    Keyed by the 6-digit code prefix; ST/*ST narrows main-board limits to
+    5% (as of the 2024+ ST rules the 5% ST cap applies on main boards;
+    ChiNext/STAR ST names keep their 20% band -- callers passing is_st for
+    those boards get the board band, which matches current practice of
+    flagging risk-warning singly). New listings: the first 5 trading days
+    on ChiNext/STAR have no daily limit (registration regime); main-board
+    IPOs keep the 44%/36% first-day cascade which this helper does NOT
+    model per-day -- it returns the steady-state band and callers must not
+    rely on it for a stock's first days on main boards. BJ (北交所) 30%.
+    Returns a fraction (0.10 == 10%)."""
+    digits = "".join(ch for ch in str(code) if ch.isdigit())[-6:]
+    if digits.startswith(("300", "301", "688", "689")):
+        board = 0.20
+    elif digits[:1] in ("4", "8") or digits.startswith("920"):
+        board = 0.30
+    elif digits.startswith(("43", "83", "87", "88")):
+        board = 0.30
+    else:
+        board = 0.10
+    if listing_trading_days is not None and digits.startswith(("300", "301", "688", "689")):
+        if listing_trading_days <= 5:
+            return None  # no daily limit in the first 5 sessions (registration)
+    if is_st and board == 0.10:
+        return 0.05
+    return board
+
+
+def resolve_limit_pct(code, limit_pct, is_st=False, listing_trading_days=None):
+    """limit_pct: None -> disabled (legacy); "auto" -> board table;
+    number -> explicit override. Returns fraction or None."""
+    if limit_pct is None:
+        return None
+    if isinstance(limit_pct, str) and limit_pct.lower() == "auto":
+        return limit_pct_for_code(code, is_st=is_st, listing_trading_days=listing_trading_days)
+    return float(limit_pct)
+
+
+def point_in_time_factors(raw_close_by_day, adj_close_by_day):
+    """CR-032 gate-2: daily adjustment factors using ONLY <=day information.
+
+    factor[d] = adj_close[d]/raw_close[d] for days present in both series.
+    Point-in-time application (apply_point_in_time_adjustment) always takes
+    the last factor on/before the bar's day, so a future corporate action
+    can never rewrite an earlier bar -- unlike a single full-sample qfq
+    scaling. (A full-sample qfq series from a vendor embeds today's anchor;
+    ratio-of-closes by day avoids that look-ahead when raw+adj pairs are
+    themselves point-in-time snapshots.)"""
+    fac = {}
+    for d in sorted(set(raw_close_by_day) & set(adj_close_by_day)):
+        raw = raw_close_by_day[d]
+        if raw:
+            fac[d] = adj_close_by_day[d] / raw
+    return fac
+
+
+def apply_point_in_time_adjustment(bars, factors_by_day):
+    """Scale bars by the last known factor on/before each bar's day.
+    Bars before the first known factor keep factor 1.0. Never looks ahead."""
+    days = sorted(factors_by_day)
+
+    def factor(day):
+        lo = None
+        for d in days:
+            if d <= day:
+                lo = d
+            else:
+                break
+        return factors_by_day[lo] if lo else 1.0
+
+    out = []
+    for b in bars:
+        f = factor(b.time[:10]) if len(b.time) >= 10 else 1.0
+        out.append(Bar(b.index, b.time, round(b.open * f, 4), round(b.high * f, 4),
+                       round(b.low * f, 4), round(b.close * f, 4), b.volume,
+                       getattr(b, "closed", True)))
+    return out
+
+
 def _exec_price(bar, side, slippage_bps, ref_close, limit_pct, blocked):
     """F2 execution constraints. Returns adverse-slipped price or None if
     blocked (suspension / limit-locked). Appends reason to blocked list."""
@@ -359,12 +440,15 @@ def discover_multilevel_signals(bars_by_level, start_time, profile="standard",
 def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=None, cash0=1_000_000.0,
                 buy_kinds=None, sell_kinds=None, slippage_bps=0.0, limit_pct=None, use_cache_only=False,
                 bars=None, exec_bars=None, multilevel=False, bars_by_level=None, profile="standard",
-                weekly_pan_bottom_as_buy=False):
+                weekly_pan_bottom_as_buy=False, is_st=False, listing_trading_days=None):
     """F1/F2 generalized causal backtest for any code/period/profile.
     Prices: analysis bars (qfq structure) drive discovery; exec_bars (raw
     point-in-time) drive fills. If exec_bars omitted they equal bars except
     002466/30m legacy adjusted path in run(). Multi-level profile trades
     D1/D2 executable/formal signals only."""
+    # CR-032 gate-2: "auto" resolves via the board table; numbers pass through.
+    resolved_limit_pct = resolve_limit_pct(code, limit_pct, is_st=is_st,
+                                           listing_trading_days=listing_trading_days)
     global BUY_KINDS, SELL_KINDS
     orig_buy, orig_sell = set(BUY_KINDS), set(SELL_KINDS)
     if buy_kinds is not None: BUY_KINDS = set(buy_kinds)
@@ -396,11 +480,11 @@ def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=Non
             # profile is now an explicit keyword (default standard).
             events,res=discover_multilevel_signals(bars_by_level,start,profile=profile,weekly_pan_bottom_as_buy=weekly_pan_bottom_as_buy)
             # indices are on backbone axis; executor indexes exec_bars which caller keeps aligned to backbone
-            exec_res=causal_execute_events(exec_bars,events,start=start,cash0=cash0,slippage_bps=slippage_bps,limit_pct=limit_pct)
+            exec_res=causal_execute_events(exec_bars,events,start=start,cash0=cash0,slippage_bps=slippage_bps,limit_pct=resolved_limit_pct)
             a=res["levels"].get("30m") or next(iter(res["levels"].values()))
         else:
             events=discover_causal_signals(warm,start_i,weekly_pan_bottom_as_buy=weekly_pan_bottom_as_buy,level=period)
-            exec_res=causal_execute_events(exec_bars,events,start=start,cash0=cash0,slippage_bps=slippage_bps,limit_pct=limit_pct)
+            exec_res=causal_execute_events(exec_bars,events,start=start,cash0=cash0,slippage_bps=slippage_bps,limit_pct=resolved_limit_pct)
             a=analyze(warm)
         audit=[]
         for tr in exec_res["trades"]:
@@ -412,7 +496,7 @@ def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=Non
         out={"code":code,"level":period,"start":start,"warmup":warmup_from,"source":src,"multilevel":bool(multilevel),
              "multilevel_profile":profile if multilevel else None,
              "weekly_pan_bottom_as_buy":bool(weekly_pan_bottom_as_buy),
-             "profile":{"buy_kinds":sorted(BUY_KINDS),"sell_kinds":sorted(SELL_KINDS),"slippage_bps":slippage_bps,"limit_pct":limit_pct,"multilevel_profile":profile if multilevel else None,"weekly_pan_bottom_as_buy":bool(weekly_pan_bottom_as_buy)},
+             "profile":{"buy_kinds":sorted(BUY_KINDS),"sell_kinds":sorted(SELL_KINDS),"slippage_bps":slippage_bps,"limit_pct":resolved_limit_pct,"limit_pct_requested":limit_pct,"multilevel_profile":profile if multilevel else None,"weekly_pan_bottom_as_buy":bool(weekly_pan_bottom_as_buy)},
              "bars_total_warm":len(warm),"engine_full_summary_only":{"pens":len(a.pens),"segments":len(a.segments),"centers":len(a.centers),"signals_total_full":len(a.signals)},
              "issues":a.issues,"trades":exec_res["trades"],"final_value":exec_res["final_value"],"final_cash":exec_res["final_cash"],
              "open_shares":exec_res["shares"],"return":exec_res["return"],"bench_buyhold_return":bench,

@@ -1043,3 +1043,241 @@ def test_cr031_analyze_empty_at_before_first_bar_is_explained_not_indexerror():
         assert "error" not in data3 and data3["bars"] == 40 and data3["period"] == "30m", data3.get("error")
     finally:
         srv._bars_for = orig
+
+# ---------------- CR-032 gate 1a: API-001 real handler cache matrix ----------------
+
+def _cr032_handler():
+    import io
+    import chanview.server as srv
+    class C(io.BytesIO):
+        def sendall(self, d): self.write(d)
+    class H(srv.H):
+        def __init__(self, p):
+            self.path = p; self.command = "GET"; self.request_version = "HTTP/1.1"
+            self.headers = {}; self.rfile = io.BytesIO(); self.wfile = C()
+            self._status = None; self._headers = {}
+        def send_response(self, c, m=None): self._status = c
+        def send_header(self, k, v): self._headers[k] = v
+        def end_headers(self): pass
+    return srv, H
+
+def _cr032_bars30():
+    bars = []
+    for d in range(5, 35):
+        for hhmm in ("10:00","10:30","11:00","11:30","13:30","14:00","14:30","15:00"):
+            bars.append(Bar(len(bars), f"2026-01-{d:02d} {hhmm}:00", 10, 11, 9, 10.5, 100))
+    return bars
+
+def test_cr032_api001_handler_cache_success_and_miss():
+    # CR-031 API-001 gap: exercise the REAL server _chain_fetch cache fallback
+    # (not an injected fetch_fn): patch only the provider/cache boundary in
+    # chanview.sources, keep build_level_chain_for + handler production code.
+    import json
+    import chanview.sources as src_mod
+    srv, H = _cr032_handler()
+    bars30 = _cr032_bars30()
+    bars1m = [Bar(i, f"2026-01-05 09:{30+i:02d}:00" if i < 30 else f"2026-01-05 10:{i-30:02d}:00",
+                  10, 11, 9, 10.5, 10) for i in range(60)]
+    orig_fetch, orig_load, orig_save = src_mod.fetch_period, src_mod.load_cached, src_mod.save_cache
+    def fake_fetch_period(code, period="daily", count=640, prefer=None, diagnostics=None):
+        if period == "30m":
+            if diagnostics is not None:
+                diagnostics.append({"source": prefer or "sina", "status": "ok", "raw_count": len(bars30), "cleaned_count": len(bars30), "error": None})
+            return list(bars30), "sina-raw-30m"
+        # all live providers fail for locator levels
+        if diagnostics is not None:
+            diagnostics.append({"source": "eastmoney", "status": "error", "raw_count": 0, "cleaned_count": 0, "error": "RuntimeError: down"})
+            diagnostics.append({"source": "sina", "status": "error", "raw_count": 0, "cleaned_count": 0, "error": "RuntimeError: down"})
+        raise RuntimeError("all providers down")
+    src_mod.save_cache = lambda bars, code, adjust="qfq", period="daily": None
+    try:
+        src_mod.fetch_period = fake_fetch_period
+        # (a) provider failure + cache SUCCESS for 1m/5m -> available via cache
+        src_mod.load_cached = lambda code, adjust="qfq", period="daily": list(bars1m)
+        h = H("/api/multi?code=002466"); h.do_GET()
+        assert h._status == 200, h._status
+        data = json.loads(h.wfile.getvalue().decode("utf-8"))
+        st = data["level_status"]
+        assert st["1m"]["status"] == "available" and "cache" in (st["1m"]["source"] or ""), st["1m"]
+        assert st["5m"]["status"] == "available", st["5m"]
+        prov = st["1m"]["providers"]
+        assert any(p["source"] == "cache" and p["status"] == "ok" for p in prov), prov
+        assert any(p["source"] == "eastmoney" for p in prov), prov
+        assert "1m" in data["levels"] and "30m" in data["levels"], list(data["levels"])
+        # (b) provider failure + cache MISS -> unavailable, cache error recorded
+        def _miss(code, adjust="qfq", period="daily"):
+            raise FileNotFoundError(f"no cache for {period}")
+        src_mod.load_cached = _miss
+        h2 = H("/api/multi?code=002466"); h2.do_GET()
+        assert h2._status == 200, h2._status
+        data2 = json.loads(h2.wfile.getvalue().decode("utf-8"))
+        st2 = data2["level_status"]
+        assert st2["1m"]["status"] == "unavailable", st2["1m"]
+        assert st2["30m"]["status"] == "available" and "30m" in data2["levels"]
+        assert "1m" not in data2["levels"]
+        cache_prov = [p for p in st2["1m"]["providers"] if p["source"] == "cache"]
+        assert cache_prov and "FileNotFoundError" in (cache_prov[0].get("error") or ""), st2["1m"]["providers"]
+        # (c) provider failure + cache returns invalid-only bars -> empty_after_cleaning
+        bad = [Bar(i, f"2026-01-05 09:{30+i:02d}:00", -1, -1, -1, -1, 100) for i in range(40)]
+        src_mod.load_cached = lambda code, adjust="qfq", period="daily": bad
+        h3 = H("/api/multi?code=002466"); h3.do_GET()
+        assert h3._status == 200, h3._status
+        data3 = json.loads(h3.wfile.getvalue().decode("utf-8"))
+        st3 = data3["level_status"]
+        assert st3["1m"]["status"] == "empty_after_cleaning", st3["1m"]
+        assert "1m" not in data3["levels"]
+    finally:
+        src_mod.fetch_period, src_mod.load_cached, src_mod.save_cache = orig_fetch, orig_load, orig_save
+
+# ---------------- CR-032 gate2: trading rules + point-in-time ----------------
+
+def test_cr032_gate2_limit_table_and_point_in_time():
+    from chanview.backtest import limit_pct_for_code, resolve_limit_pct, point_in_time_factors, apply_point_in_time_adjustment, run_generic
+    assert limit_pct_for_code("002466") == 0.10
+    assert limit_pct_for_code("600519") == 0.10
+    assert limit_pct_for_code("300750") == 0.20 and limit_pct_for_code("688981") == 0.20
+    assert limit_pct_for_code("830799") == 0.30 and limit_pct_for_code("920819") == 0.30
+    assert limit_pct_for_code("002466", is_st=True) == 0.05
+    assert limit_pct_for_code("300750", is_st=True) == 0.20
+    assert limit_pct_for_code("300750", listing_trading_days=3) is None
+    assert limit_pct_for_code("300750", listing_trading_days=6) == 0.20
+    assert resolve_limit_pct("002466", "auto") == 0.10
+    assert resolve_limit_pct("002466", 0.05) == 0.05
+    assert resolve_limit_pct("002466", None) is None
+    # point-in-time: future factor revision must not rewrite earlier bars
+    raw = {"2026-01-01": 10.0, "2026-01-02": 10.0, "2026-01-03": 11.0}
+    adj = {"2026-01-01": 10.0, "2026-01-02": 5.0, "2026-01-03": 5.5}  # split on 01-02
+    fac = point_in_time_factors(raw, adj)
+    bars = [Bar(0, "2026-01-01 10:00:00", 10, 10, 10, 10, 100),
+            Bar(1, "2026-01-02 10:00:00", 10, 10, 10, 10, 100),
+            Bar(2, "2026-01-03 10:00:00", 11, 11, 11, 11, 100)]
+    out = apply_point_in_time_adjustment(bars, fac)
+    assert [b.close for b in out] == [10.0, 5.0, 5.5]
+    # extending factors with a LATER revision leaves earlier bars unchanged
+    fac2 = dict(fac); fac2["2026-01-04"] = 0.1
+    out2 = apply_point_in_time_adjustment(bars, fac2)
+    assert [b.close for b in out2] == [10.0, 5.0, 5.5]
+    # run_generic auto metadata (002466 main board)
+    import pathlib as _pl
+    from chanview.data import load_csv
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
+    assert p.exists()
+    b = load_csv(str(p))[-400:]
+    b = [Bar(i, x.time, x.open, x.high, x.low, x.close, x.volume) for i, x in enumerate(b)]
+    o, _w, _a = run_generic(code="002466", period="30m", start=b[200].time[:10], bars=b, limit_pct="auto")
+    assert o["profile"]["limit_pct"] == 0.10 and o["profile"]["limit_pct_requested"] == "auto"
+    o2, _w, _a = run_generic(code="300750", period="30m", start=b[200].time[:10], bars=b, limit_pct="auto")
+    assert o2["profile"]["limit_pct"] == 0.20
+
+# ---------------- CR-032 gate1b: NEST-001 combinatorial matrix ----------------
+
+def test_cr032_nest001_combinatorial_matrix():
+    from chanview.models import Signal, Segment, Pen
+    from chanview.multilevel import _find_causal_signal_in_span
+    bars = [Bar(i, f"2026-01-{i+1:02d}", 58, 60, 55, 58, 100) for i in range(12)]
+    cand = Signal("divergence_bottom", "buy", 55.0, 8, 8, "cand", [], seg_index=1)
+    seg1 = Segment("down", 2, 2, 58.0, 55.0, 5, 8, 8, True); seg1.peak_price = 58.0; seg1.trough_price = 55.0
+    # equality on in-span segment extreme (55 ==? parent 50 down: strictly < falsifies, == survives)
+    seg_eq = Segment("down", 2, 2, 58.0, 50.0, 5, 8, 8, True); seg_eq.peak_price = 58.0; seg_eq.trough_price = 50.0
+    a = _cr021_analysis(bars, [seg_eq], [cand])
+    assert _find_causal_signal_in_span(a, bars[0].time, bars[11].time, "buy", 50.0, "down") is cand
+    seg_break = Segment("down", 2, 2, 58.0, 49.5, 5, 8, 8, True); seg_break.peak_price = 58.0; seg_break.trough_price = 49.5
+    a = _cr021_analysis(bars, [seg_break], [cand])
+    assert _find_causal_signal_in_span(a, bars[0].time, bars[11].time, "buy", 50.0, "down") is None
+    # unconfirmed breaking segment never falsifies (contain-confirm guard)
+    seg_un = Segment("down", 2, 2, 58.0, 49.5, 5, 8, 8, False); seg_un.peak_price = 58.0; seg_un.trough_price = 49.5
+    a = _cr021_analysis(bars, [seg_un], [cand])
+    assert _find_causal_signal_in_span(a, bars[0].time, bars[11].time, "buy", 50.0, "down") is cand
+    # breaking segment confirmed AFTER candidate confirm (9>8) survives
+    seg_late = Segment("down", 2, 2, 58.0, 49.5, 5, 8, 9, True); seg_late.peak_price = 58.0; seg_late.trough_price = 49.5
+    a = _cr021_analysis(bars, [seg_late], [cand])
+    assert _find_causal_signal_in_span(a, bars[0].time, bars[11].time, "buy", 50.0, "down") is cand
+    # fully outside span (ends before start) never falsifies even if extreme & early
+    seg_out = Segment("down", 0, 0, 58.0, 40.0, 0, 2, 2, True); seg_out.peak_price = 58.0; seg_out.trough_price = 40.0
+    a = _cr021_analysis(bars, [seg_out, seg1], [cand])
+    assert _find_causal_signal_in_span(a, bars[3].time, bars[11].time, "buy", 50.0, "down") is cand
+    # candidate beyond parent extreme excluded pre-window (pool guard), equality survives
+    cand_bad = Signal("divergence_bottom", "buy", 49.0, 8, 8, "bad", [], seg_index=1)
+    a = _cr021_analysis(bars, [seg1], [cand_bad])
+    assert _find_causal_signal_in_span(a, bars[0].time, bars[11].time, "buy", 50.0, "down") is None
+    cand_eqp = Signal("divergence_bottom", "buy", 50.0, 8, 8, "eq", [], seg_index=1)
+    a = _cr021_analysis(bars, [seg1], [cand_eqp])
+    assert _find_causal_signal_in_span(a, bars[0].time, bars[11].time, "buy", 50.0, "down") is cand_eqp
+
+# ---------------- CR-032 gate3: H2 multi-sample discrepancy ----------------
+
+def test_cr032_h2_multisample_discrepancy_measurement():
+    import pathlib as _pl
+    from chanview.data import load_csv, sample_bars
+    from chanview.sources import aggregate_bars
+    from chanview.recursive import diff_report
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
+    assert p.exists()
+    b30 = [Bar(i, b.time, b.open, b.high, b.low, b.close, b.volume) for i, b in enumerate(load_csv(str(p))[-1600:])]
+    bd = aggregate_bars(b30, "daily"); bw = aggregate_bars(bd, "weekly")
+    samples = {
+        "real_002466_1600": {"30m": b30, "daily": bd, "weekly": bw},
+        "synthetic": {"daily": sample_bars(240)},
+    }
+    agg = {}
+    for name, by_level in samples.items():
+        rep = diff_report(by_level)
+        agg[name] = rep
+        for lv, d in rep["levels"].items():
+            assert d["recursive_centers"] >= 0 and d["production_centers"] >= 0
+            assert d["matched_zones"] <= min(d["recursive_centers"], d["production_centers"]), (name, lv, d)
+            assert d["recursive_only"] == d["recursive_centers"] - d["matched_zones"]
+            assert d["production_only"] == d["production_centers"] - d["matched_zones"]
+    # measurement must actually exercise divergence on at least one sample/level
+    # (if production==recursive everywhere this assert would catch a vacuous run;
+    # levels with zero centers on both sides are legitimately equal)
+    total_rc = sum(d["recursive_centers"] for r in agg.values() for d in r["levels"].values())
+    total_pc = sum(d["production_centers"] for r in agg.values() for d in r["levels"].values())
+    assert total_rc + total_pc > 0, agg
+
+# ---------------- CR-033: CR-032 UI-001 + wording ----------------
+
+def test_cr033_empty_window_wording_distinguishes_causes():
+    import io, json
+    import chanview.server as srv
+    srv_, H = _cr032_handler()
+    bars30 = [Bar(i, f"2026-09-{1+i:02d} 10:00:00", 10, 11, 9, 10, 100) for i in range(40)]
+    orig = srv._bars_for
+    try:
+        srv._bars_for = lambda code, count, use_cache_only=False, period="daily": (list(bars30), "t", {})
+        h = H("/api/analyze?code=002466&period=30m&at=2026-01-05"); h.do_GET()
+        d = json.loads(h.wfile.getvalue().decode())
+        assert "早于" in d["error"] and "首根" in d["error"], d["error"]
+        h = H("/api/analyze?code=002466&period=30m&upto=0"); h.do_GET()
+        d = json.loads(h.wfile.getvalue().decode())
+        assert "upto=0" in d["error"] and "早于" not in d["error"], d["error"]
+        srv._bars_for = lambda code, count, use_cache_only=False, period="daily": ([], "t", {})
+        h = H("/api/analyze?code=002466&period=30m"); h.do_GET()
+        d = json.loads(h.wfile.getvalue().decode())
+        assert "无可用K线" in d["error"], d["error"]
+    finally:
+        srv._bars_for = orig
+
+def test_cr033_ui001_error_clears_stale_chart():
+    # Execute the REAL clearFailedLoad body from static/app.js under node
+    # with a minimal DOM stub: period-A success state -> error response.
+    import pathlib, subprocess, json as _json
+    js = pathlib.Path("static/app.js").read_text(encoding="utf-8")
+    s = js.index("function clearFailedLoad"); e = js.index("async function load")
+    fn = js[s:e]
+    assert "if(d.error){clearFailedLoad(d.error);return;}" in js and "clearFailedLoad(d.error)" in js
+    harness = """
+let DATA={period:'daily'}, TOTAL=640, CUR=640, VIEW={x:1}, HOVER={y:2}; let stepTimer=1;
+let cleared=0; const els={};
+function $(id){ if(!els[id]) els[id]={textContent:'', width:800, height:400, getContext:function(){return {clearRect:function(){cleared++;}};}}; return els[id]; }
+""" + fn + """
+clearFailedLoad('empty window');
+console.log(JSON.stringify({DATA, TOTAL, CUR, VIEW, HOVER:typeof HOVER, cleared, info:els.info.textContent, meta:els.meta.textContent}));
+"""
+    # HOVER typeof: null check intent -> also export raw
+    harness = harness.replace("HOVER:typeof HOVER", "HOVER:HOVER")
+    r = subprocess.run(["node","-e",harness], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = _json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["DATA"] is None and out["TOTAL"]==0 and out["CUR"] is None and out["VIEW"] is None and out["HOVER"] is None, out
+    assert out["cleared"]==1 and "错误" in out["info"] and "旧图已清除" in out["meta"], out
