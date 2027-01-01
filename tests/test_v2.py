@@ -763,3 +763,52 @@ def test_cr026_weekly_pan_bottom_as_buy_opt_in():
     assert out["weekly_pan_bottom_as_buy"] is True
     assert out["profile"]["weekly_pan_bottom_as_buy"] is True
 
+
+# ---------------- CR-027: minute-line (30m) real-data benchmark ----------------
+
+def test_cr027_minute_30m_real_data_benchmark():
+    # User decision 2027-01-01: expand beyond daily-only validation.
+    # Deterministic checks on the tracked pinned 002466 30m fixture
+    # (5,000 bars, sina raw): clean/precision, OHLC invariants, daily
+    # aggregation alignment, engine structure, and no-look-ahead prefix
+    # audit. Scope: 30m only; 1m/5m fixtures are not tracked (see CR-027).
+    import pathlib as _pl
+    from chanview.data import load_csv
+    from chanview.sources import clean_bars, aggregate_bars
+    from chanview.engine import analyze
+    from chanview.backtest import prefix_audit
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
+    assert p.exists(), f"pinned fixture missing: {p} (silent return would fake-pass)"
+    raw = load_csv(str(p))
+    assert len(raw) == 5000
+    cleaned, issues = clean_bars(raw, period="30m")
+    assert issues == [], issues
+    assert len(cleaned) == 5000
+    # price precision: every OHLC is an exact cent value (no float drift /
+    # sub-cent ticks from source rounding -- Lesson-64 concern checked here)
+    for f in ("open", "high", "low", "close"):
+        bad = [getattr(b, f) for b in cleaned if abs(getattr(b, f) * 100 - round(getattr(b, f) * 100)) > 1e-6]
+        assert bad == [], (f, bad[:3])
+    # OHLC invariants + no suspended (zero-volume) bars in fixture
+    assert all(b.high >= max(b.open, b.close) and b.low <= min(b.open, b.close) for b in cleaned)
+    assert all(b.volume > 0 for b in cleaned)
+    # strictly increasing timestamps (sorted/deduped by clean_bars)
+    assert all(cleaned[i].time < cleaned[i + 1].time for i in range(len(cleaned) - 1))
+    # session structure: 8 bars/day (5 morning + 3 afternoon shown by times)
+    agg = aggregate_bars(cleaned, "daily")
+    assert len(agg) == 625, len(agg)
+    assert agg[0].time == "2024-06-05" and agg[-1].time == "2026-12-29"
+    # daily aggregation preserves first-open/last-close/extremes/volume
+    day0 = [b for b in cleaned if b.time[:10] == "2024-06-05"]
+    assert len(day0) == 8
+    assert agg[0].open == day0[0].open and agg[0].close == day0[-1].close
+    assert agg[0].high == max(b.high for b in day0) and agg[0].low == min(b.low for b in day0)
+    assert agg[0].volume == sum(b.volume for b in day0)
+    # engine structure on real minute data (pinned counts at this fixture)
+    a = analyze(cleaned)
+    assert a.issues == [], a.issues
+    assert (len(a.pens), len(a.segments), len(a.centers), len(a.signals)) == (510, 73, 14, 37)
+    # no-look-ahead: sampled signals are knowable at their confirm bar
+    res = prefix_audit(cleaned, a.signals, [s.confirm_idx for s in a.signals[:3]])
+    assert len(res) == 3 and all(r["ok"] for r in res), res
+
