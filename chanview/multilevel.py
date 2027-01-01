@@ -306,7 +306,7 @@ def level_state_at(analysis, level, when_time):
             "divergence_candidate": div_candidate,
             "last_signal": ({"kind": last_sig.kind, "side": last_sig.side} if last_sig else None)}
 
-def build_formal_linkage(per_level):
+def build_formal_linkage(per_level, weekly_pan_bottom_as_buy=False):
     """D2: formal linked signals. A fine signal is formally linked when
     every coarser level's knowable state does not contradict it:
     buy contradicts if coarser is trend_down or has an active top
@@ -347,7 +347,15 @@ def build_formal_linkage(per_level):
             if not has_usable:
                 formal = False  # all coarser unknown/forming: cannot link (CR-002)
             if s.kind in ("pan_divergence_bottom", "pan_divergence_top"):
-                formal = False  # spec 10.3 handled by caller/profile, never a formal entry signal here
+                # CR-028 BT-004 / CR-026: weekly (coarsest, no coarser level)
+                # pan-divergence bottom becomes formal ONLY under the
+                # explicit opt-in; it has no coarser state to contradict it.
+                # Default remains never-formal (spec 10.3 exit/wait).
+                if (s.kind == "pan_divergence_bottom" and level == "weekly"
+                        and weekly_pan_bottom_as_buy and not contradicting):
+                    formal = True
+                else:
+                    formal = False
             rows.append({"level": level, "kind": s.kind, "side": s.side, "price": s.price,
                          "chart_time": _time_of(a.bars, s.chart_idx), "confirm_time": ct,
                          "formal": formal, "contradicting_levels": contradicting, "coarser_states": states,
@@ -467,7 +475,7 @@ def level_posture(analysis):
         "last_trend": last_trend,
     }
 
-def analyze_multi(bars_by_level):
+def analyze_multi(bars_by_level, weekly_pan_bottom_as_buy=False):
     """bars_by_level: dict level -> list[Bar]. Returns dict with per-level
     analyses, nesting chains and linkage annotations."""
     from .engine import analyze
@@ -479,7 +487,7 @@ def analyze_multi(bars_by_level):
     nesting = build_nesting(per_level)
     linkage = build_linkage(per_level)
     causal_nesting = build_causal_nesting(per_level)
-    formal_linkage = build_formal_linkage(per_level)
+    formal_linkage = build_formal_linkage(per_level, weekly_pan_bottom_as_buy=weekly_pan_bottom_as_buy)
     exec_signals = []
     for c in causal_nesting:
         if c.get("executable"):

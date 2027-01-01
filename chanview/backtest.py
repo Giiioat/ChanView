@@ -276,11 +276,14 @@ def causal_execute_events(bars, events, start="2026-01-01", cash0=1_000_000.0,
                     else:
                         sell_deferred=True; defer=True  # CR-023 DEFER
             elif side=="sell" and shares>0:
-                # Blocked bar (limit-locked/suspended). A sell that was
-                # already deferred by T+1 keeps retrying past blocked bars
-                # (first tradable bar); a fresh sell keeps one-shot rule.
-                if sell_deferred:
-                    defer=True
+                # Blocked bar (limit-locked/suspended). CR-028 BT-003: a
+                # blocked FIRST attempt whose bar is still the buy day is
+                # T+1-blocked too -- enter DEFER (mark sell_deferred) instead
+                # of expiring. A sell already deferred keeps retrying past
+                # blocked bars; a fresh sell blocked on/after D+1 (not yet
+                # deferred) keeps the one-shot rule.
+                if sell_deferred or day==buy_day:
+                    sell_deferred=True; defer=True
             if filled or not defer:
                 pending=None; sell_deferred=False
             # else CR-023: deferred sell stays pending, retried next bar
@@ -308,7 +311,7 @@ def discover_multilevel_signals(bars_by_level, start_time, profile="standard",
     # executable_time is when every link was knowable, so record that and
     # let executor trade next backbone bar. Prefix audit in run_generic
     # validates per-trade.
-    res = analyze_multi(bars_by_level)
+    res = analyze_multi(bars_by_level, weekly_pan_bottom_as_buy=weekly_pan_bottom_as_buy)
     backbone_lv = next((lv for lv in ("30m","5m","daily") if bars_by_level.get(lv)), list(bars_by_level)[-1])
     bb = bars_by_level[backbone_lv]
     def bb_idx_at_or_after(ts):

@@ -108,7 +108,10 @@ def fetch_daily(code,count=640,prefer=None):
             errs.append(f"{name}: {e}")
     raise SourceError("全部数据源失败: "+" | ".join(errs))
 
-def fetch_period(code,period="daily",count=640,prefer=None):
+def fetch_period(code,period="daily",count=640,prefer=None,diagnostics=None):
+    """CR-029 API-001: if ``diagnostics`` is a list, append one dict per
+    attempted provider {source,status,raw_count,cleaned_count,error} so the
+    API can explain a missing level instead of silently omitting it."""
     if period in ("daily","weekly"):
         order=[("tencent",lambda c,count=640: fetch_tencent(c,count=count,period=period)),
                ("eastmoney",lambda c,count=640: fetch_eastmoney(c,count=count,period=period))]
@@ -119,12 +122,25 @@ def fetch_period(code,period="daily",count=640,prefer=None):
     if prefer: order.sort(key=lambda x: 0 if x[0]==prefer else 1)
     errs=[]
     for name,fn in order:
+        att={"source":name,"status":"error","raw_count":0,"cleaned_count":0,"error":None}
         try:
             bars,src=fn(code,count=count)
+            att["raw_count"]=len(bars) if bars else 0
             if bars:
                 bars,_issues=clean_bars(bars,period=period)
-                if bars: return bars,src
-        except Exception as e: errs.append(f"{name}: {e}")
+                att["cleaned_count"]=len(bars)
+                if bars:
+                    att["status"]="ok"; att["provider_src"]=src
+                    if diagnostics is not None: diagnostics.append(att)
+                    return bars,src
+                att["status"]="empty_after_cleaning"
+                errs.append(f"{name}: empty_after_cleaning (raw={att['raw_count']})")
+            else:
+                att["status"]="empty"; errs.append(f"{name}: empty")
+        except Exception as e:
+            att["error"]=f"{type(e).__name__}: {e}"
+            errs.append(f"{name}: {e}")
+        if diagnostics is not None: diagnostics.append(att)
     raise SourceError(f"周期 {period} 全部数据源失败: "+" | ".join(errs))
 
 def cache_path(code,adjust="qfq",period="daily"):
@@ -257,24 +273,58 @@ _BACKBONE_CANDIDATES = (("30m", "sina", 5000), ("30m", "eastmoney", 5000),
                         ("daily", "tencent", 2000), ("daily", "eastmoney", 2000))
 _LOCATOR_COUNT = {"1m": 2000, "5m": 5000}
 
-def build_level_chain_for(code, fetch_fn=None):
+def build_level_chain_for(code, fetch_fn=None, diagnostics=None):
     """Spec 11.1: ONE backbone series (single source/adjustment); coarser
     levels are aggregated from it. Finer-than-backbone levels are fetched
     separately as locator levels and labelled as such.
     fetch_fn(period, count, prefer) -> (bars, src); injectable for tests.
-    Returns (bars_by_level, sources, backbone_period)."""
+    Returns (bars_by_level, sources, backbone_period, level_status) when
+    ``diagnostics`` is a dict (mutable out-param filled per period), else
+    the legacy 3-tuple. CR-029 API-001: every period gets an explicit
+    status so a missing locator level is diagnosable, never silent."""
     if fetch_fn is None:
-        fetch_fn = lambda period, count=2000, prefer=None: fetch_period(code, period=period, count=count, prefer=prefer)
+        def _default_fetch(period, count=2000, prefer=None):
+            _diag = []
+            try:
+                _res = fetch_period(code, period=period, count=count, prefer=prefer, diagnostics=_diag)
+                _default_fetch.last_diagnostics = _diag
+                return _res
+            except Exception:
+                _default_fetch.last_diagnostics = _diag
+                raise
+        _default_fetch.last_diagnostics = []
+        fetch_fn = _default_fetch
+    want_diag = isinstance(diagnostics, dict)
+    level_status = {} if want_diag else None
+    def _rec(lv, status, src=None, raw=0, cleaned=0, error=None, providers=None):
+        if level_status is not None:
+            level_status[lv] = {"status": status, "source": src,
+                                "raw_count": raw, "cleaned_count": cleaned,
+                                "error": error,
+                                "providers": providers or []}
     backbone = None
     for period, prefer, count in _BACKBONE_CANDIDATES:
+        prov = []
         try:
             bars, src = fetch_fn(period, count=count, prefer=prefer)
-        except Exception:
+        except Exception as e:
+            prov.append({"source": prefer, "status": "error", "raw_count": 0,
+                         "cleaned_count": 0, "error": f"{type(e).__name__}: {e}"})
+            getattr(fetch_fn, "_last_diagnostics", [])
+            diag = getattr(fetch_fn, "last_diagnostics", None)
+            if diag: prov = list(diag)
+            _rec(period, "unavailable", None, 0, 0, str(e), providers=prov)
             continue
+        diag = getattr(fetch_fn, "last_diagnostics", None)
+        if diag: prov = list(diag)
+        raw_n = len(bars) if bars else 0
         bars, _issues = clean_bars(bars, period=period)
         if len(bars) >= 30:
             backbone = (period, bars, src)
+            _rec(period, "available", src, raw_n, len(bars), providers=prov)
             break
+        _rec(period, "empty_after_cleaning" if raw_n else "unavailable",
+             src, raw_n, len(bars), providers=prov)
     if backbone is None:
         raise SourceError("无可用骨干序列: 30m/5m/daily 全部数据源失败")
     bperiod, bbars, bsrc = backbone
@@ -284,20 +334,39 @@ def build_level_chain_for(code, fetch_fn=None):
     prev = bperiod
     for lv in PERIODS[idx+1:]:
         agg = aggregate_bars(levels[prev], lv)
+        raw_n = len(agg)
         agg, _i = clean_bars(agg, period=lv)
         if agg:
             levels[lv] = agg
             sources[lv] = f"agg({prev})@{bsrc}"
             prev = lv
+            _rec(lv, "available", sources[lv], raw_n, len(agg))
+        else:
+            _rec(lv, "empty_after_cleaning" if raw_n else "unavailable", None, raw_n, 0)
     for lv in PERIODS[:idx]:
         try:
             bars, src = fetch_fn(lv, count=_LOCATOR_COUNT.get(lv, 2000), prefer=None)
-        except Exception:
+        except Exception as e:
+            diag = getattr(fetch_fn, "last_diagnostics", None)
+            prov = list(diag) if diag else []
+            _empty = any(p.get("status") == "empty_after_cleaning" for p in prov)
+            _rec(lv, "empty_after_cleaning" if _empty else "unavailable",
+                 None, 0, 0, str(e), prov)
             continue
-        bars, _issues = clean_bars(bars, period=lv)
-        if bars:
-            levels[lv] = bars
+        diag = getattr(fetch_fn, "last_diagnostics", None)
+        raw_n = len(bars) if bars else 0
+        bars2, _issues = clean_bars(bars, period=lv)
+        prov = list(diag) if diag else []
+        if bars2:
+            levels[lv] = bars2
             sources[lv] = f"{src} (定位级)"
+            _rec(lv, "available", sources[lv], raw_n, len(bars2), providers=prov)
+        else:
+            _rec(lv, "empty_after_cleaning" if raw_n else "unavailable",
+                 None, raw_n, 0, providers=prov)
+    if want_diag:
+        diagnostics.update(level_status)
+        return levels, sources, bperiod, level_status
     return levels, sources, bperiod
 
 

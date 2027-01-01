@@ -116,29 +116,49 @@ class H(BaseHTTPRequestHandler):
                 from .sources import build_level_chain_for, save_cache, load_cached, clean_bars
                 code = (q.get("code") or ["002466"])[0]
                 def _chain_fetch(period, count=2000, prefer=None):
+                    diag = []
                     try:
-                        b, s = __import__("chanview.sources", fromlist=["fetch_period"]).fetch_period(code, period=period, count=count, prefer=prefer)
+                        b, s = __import__("chanview.sources", fromlist=["fetch_period"]).fetch_period(code, period=period, count=count, prefer=prefer, diagnostics=diag)
+                        _chain_fetch.last_diagnostics = diag
                         try:
                             save_cache(b, code, period=period)
                         except Exception:
                             pass
                         return b, s
-                    except Exception:
-                        b = load_cached(code, period=period)
+                    except Exception as live_err:
+                        diag.append({"source": "cache", "status": "fallback", "raw_count": 0, "cleaned_count": 0, "error": f"{type(live_err).__name__}: {live_err}"})
+                        try:
+                            b = load_cached(code, period=period)
+                        except Exception as cache_err:
+                            diag[-1].update({"status": "error", "error": f"cache {type(cache_err).__name__}: {cache_err}"})
+                            _chain_fetch.last_diagnostics = diag
+                            raise live_err
+                        raw_n = len(b) if b else 0
                         b, _i = clean_bars(b, period=period)
+                        diag[-1]["raw_count"] = raw_n; diag[-1]["cleaned_count"] = len(b)
                         if not b:
-                            raise
+                            diag[-1].update({"status": "empty_after_cleaning" if raw_n else "empty"})
+                            _chain_fetch.last_diagnostics = diag
+                            raise live_err
+                        diag[-1]["status"] = "ok"; diag[-1]["provider_src"] = "cache"
+                        _chain_fetch.last_diagnostics = diag
                         return b, "cache"
+                _chain_fetch.last_diagnostics = []
+                level_status = {}
                 try:
-                    bars_by_level, sources, backbone = build_level_chain_for(code, fetch_fn=_chain_fetch)
+                    chain = build_level_chain_for(code, fetch_fn=_chain_fetch, diagnostics=level_status)
+                    if len(chain) == 4:
+                        bars_by_level, sources, backbone, level_status = chain
+                    else:
+                        bars_by_level, sources, backbone = chain
                 except Exception as ce:
-                    return self._send(200, json.dumps({"code": code, "rules": "chan108.v2", "error": f"同源数据链不可用: {ce}", "sources": {}, "levels": {}, "nesting": [], "linkage": []}, ensure_ascii=False))
+                    return self._send(200, json.dumps({"code": code, "rules": "chan108.v2", "error": f"同源数据链不可用: {ce}", "sources": {}, "levels": {}, "level_status": level_status, "nesting": [], "linkage": []}, ensure_ascii=False))
                 at = (q.get("at") or [None])[0]
                 if at:
                     bars_by_level = {lv: [b for b in bs if b.time <= at] for lv, bs in bars_by_level.items()}
                     bars_by_level = {lv: bs for lv, bs in bars_by_level.items() if bs}
                 res = analyze_multi(bars_by_level)
-                payload = {"code": code, "rules": "chan108.v2", "backbone": backbone, "sources": sources, "at": at,
+                payload = {"code": code, "rules": "chan108.v2", "backbone": backbone, "sources": sources, "level_status": level_status, "at": at,
                            "levels": {}, "nesting": res["nesting"], "linkage": res["linkage"],
                            "causal_nesting": res.get("causal_nesting", []),
                            "formal_linkage": res.get("formal_linkage", []),

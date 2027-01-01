@@ -444,7 +444,7 @@ def test_cr020_bt002_multilevel_profile_reaches_d2():
     # stub analyze_multi inside multilevel so discover uses fake_res
     import chanview.multilevel as ml
     orig_multi = ml.analyze_multi
-    ml.analyze_multi = lambda b: fake_res
+    ml.analyze_multi = lambda b, **_kw: fake_res
     try:
         for prof, expect_d2 in [("standard", True), ("formal_only", True),
                                 ("other", False)]:
@@ -640,7 +640,7 @@ def test_cr024_multilevel_backtest_backbone_axis_and_entrypoints():
                                     "confirm_time": bb[2].time, "formal": True,
                                     "evidence": ["t"]}]}
     orig_multi = ml.analyze_multi
-    ml.analyze_multi = lambda b: fake_res
+    ml.analyze_multi = lambda b, **_kw: fake_res
     try:
         out, warm, a = bt.multilevel_backtest(
             code="002466", start="2026-01-01",
@@ -748,7 +748,7 @@ def test_cr026_weekly_pan_bottom_as_buy_opt_in():
                                     "side": "buy", "price": 10.0,
                                     "chart_time": bars[1].time, "confirm_time": bars[2].time,
                                     "formal": True, "evidence": ["t"]}]}
-    orig_multi = ml.analyze_multi; ml.analyze_multi = lambda b: fake_res
+    orig_multi = ml.analyze_multi; ml.analyze_multi = lambda b, **_kw: fake_res
     try:
         ev_off, _ = bt.discover_multilevel_signals({"30m": bars}, bars[0].time)
         ev_on, _ = bt.discover_multilevel_signals({"30m": bars}, bars[0].time, weekly_pan_bottom_as_buy=True)
@@ -812,3 +812,190 @@ def test_cr027_minute_30m_real_data_benchmark():
     res = prefix_audit(cleaned, a.signals, [s.confirm_idx for s in a.signals[:3]])
     assert len(res) == 3 and all(r["ok"] for r in res), res
 
+
+# ---------------- CR-030: CR-028/029 responses (BT-003/BT-004/API-001/NEST) ----------------
+
+def test_cr030_bt003_same_day_blocked_first_sell_enters_defer():
+    # CR-028 BT-003: first sell attempt is BOTH same-day (T+1) and price-blocked
+    # (suspended bar) -> must enter DEFER, fill first tradable bar on/after D+1;
+    # later sell signals must not replace it.
+    from chanview.backtest import causal_execute_events
+    bars = [Bar(0, "2026-01-05 10:00:00", 10, 11, 9, 10, 100),
+            Bar(1, "2026-01-05 10:30:00", 10, 11, 9, 10, 100),
+            Bar(2, "2026-01-05 11:00:00", 10, 10, 10, 10, 0),          # suspended
+            Bar(3, "2026-01-06 10:00:00", 12, 13, 11, 12, 100)]
+    evs = [{"kind": "buy1", "side": "buy", "cat": "buy", "price": 10.0,
+            "chart_idx": 0, "discovery_idx": 0, "title": "b", "evidence": []},
+           {"kind": "sell1", "side": "sell", "cat": "sell", "price": 10.0,
+            "chart_idx": 1, "discovery_idx": 1, "title": "s", "evidence": []},
+           {"kind": "sell2", "side": "sell", "cat": "sell", "price": 10.0,
+            "chart_idx": 2, "discovery_idx": 2, "title": "s2", "evidence": []}]
+    r = causal_execute_events(bars, evs, start="2026-01-05")
+    assert [t["signal"] for t in r["trades"]] == ["buy1", "sell1"], r["trades"]
+    assert r["trades"][-1]["exec_bar"] == 3 and r["trades"][-1]["price"] == 12.0, r["trades"]
+    assert r["blocked_count"] >= 1, r["blocked"]
+    # fresh sell first blocked on/after D+1 (not deferred) keeps one-shot rule:
+    # sell disc bar2 exec bar3 suspended D+1 -> cleared, no later fill.
+    bars2 = [bars[0], bars[1],
+             Bar(2, "2026-01-06 10:00:00", 10, 11, 9, 10, 100),
+             Bar(3, "2026-01-06 10:30:00", 10, 10, 10, 10, 0),
+             Bar(4, "2026-01-07 10:00:00", 12, 13, 11, 12, 100)]
+    evs2 = [evs[0], dict(evs[1], discovery_idx=2)]
+    r2 = causal_execute_events(bars2, evs2, start="2026-01-05")
+    assert [t["side"] for t in r2["trades"]] == ["BUY"] and r2["shares"] > 0, r2["trades"]
+
+def test_cr030_bt004_weekly_pan_bottom_reachable_via_real_d2():
+    # CR-028 BT-004: REAL analyze_multi -> build_formal_linkage -> discover
+    # path (no mocked formal row). Weekly pan-bottom formal+buy only opt-in ON.
+    import chanview.backtest as bt
+    from datetime import date, timedelta
+    from chanview.data import sample_bars
+    from chanview.multilevel import analyze_multi
+    src = sample_bars(1000); base = date(2024, 1, 1)
+    wk = [Bar(i, (base + timedelta(days=7*i)).isoformat(), b.open, b.high, b.low, b.close, b.volume)
+          for i, b in enumerate(src)]
+    levels = {"weekly": wk, "daily": list(wk)}
+    on = analyze_multi(levels, weekly_pan_bottom_as_buy=True)
+    rows = [r for r in on["formal_linkage"] if r["level"] == "weekly" and r["kind"] == "pan_divergence_bottom"]
+    assert rows and all(r["formal"] for r in rows), rows
+    off = analyze_multi(levels)
+    assert all(not r["formal"] for r in off["formal_linkage"]
+               if r["level"] == "weekly" and r["kind"] == "pan_divergence_bottom")
+    ev_on, _ = bt.discover_multilevel_signals(levels, wk[0].time, weekly_pan_bottom_as_buy=True)
+    assert any(e["kind"] == "pan_divergence_bottom" and e["cat"] == "buy" for e in ev_on), ev_on
+    ev_off, _ = bt.discover_multilevel_signals(levels, wk[0].time)
+    assert not [e for e in ev_off if e["kind"] == "pan_divergence_bottom"], ev_off
+
+def test_cr030_api001_level_status_available_unavailable_empty():
+    # CR-029 API-001: per-level status; silent omission forbidden.
+    import io
+    from chanview.sources import build_level_chain_for, clean_bars
+    bars30 = []
+    for d in range(5, 35):
+        for hhmm in ("10:00","10:30","11:00","11:30","13:30","14:00","14:30","15:00"):
+            bars30.append(Bar(len(bars30), f"2026-01-{d:02d} {hhmm}:00", 10, 11, 9, 10.5, 100))
+    # (a) 1m success; 5m both providers fail (exception carries diagnostics)
+    def fake_ok(period, count=2000, prefer=None):
+        if period == "30m" and prefer == "sina": return list(bars30), "sina-raw-30m"
+        if period == "1m": return list(bars30), "eastmoney-fqt1-1m"
+        e = RuntimeError(f"no {period}")
+        fake_ok.last_diagnostics = [{"source": "eastmoney", "status": "error", "raw_count": 0, "cleaned_count": 0, "error": "boom"}]
+        raise e
+    fake_ok.last_diagnostics = []
+    diag = {}
+    levels, sources, backbone, status = build_level_chain_for("002466", fetch_fn=fake_ok, diagnostics=diag)
+    assert backbone == "30m" and diag is not None
+    assert status["1m"]["status"] == "available" and "30m" in levels
+    assert status["5m"]["status"] == "unavailable" and status["5m"]["providers"], status["5m"]
+    assert diag["5m"] is status["5m"] or diag["5m"]["status"] == "unavailable"
+    # legacy 3-tuple unchanged
+    assert len(build_level_chain_for("002466", fetch_fn=fake_ok)) == 3
+    # (b) 1m returns invalid-only bars -> empty_after_cleaning (never fabricated)
+    bad = [Bar(i, f"2026-01-05 09:{30+i:02d}:00", -1, -1, -1, -1, 100) for i in range(40)]
+    def fake_bad(period, count=2000, prefer=None):
+        if period == "30m" and prefer == "sina": return list(bars30), "sina-raw-30m"
+        if period == "1m": return bad, "eastmoney-fqt1-1m"
+        raise RuntimeError(f"no {period}")
+    fake_bad.last_diagnostics = []
+    _l, _s, _b, st2 = build_level_chain_for("002466", fetch_fn=fake_bad, diagnostics={})
+    assert st2["1m"]["status"] == "empty_after_cleaning" and "1m" not in _l, st2["1m"]
+    # (c) provider exception reporting empty_after_cleaning propagates
+    def fake_e(period, count=2000, prefer=None):
+        if period == "30m" and prefer == "sina": return list(bars30), "sina-raw-30m"
+        fake_e.last_diagnostics = [{"source": "eastmoney", "status": "empty_after_cleaning", "raw_count": 5, "cleaned_count": 0, "error": None},
+                                   {"source": "sina", "status": "error", "raw_count": 0, "cleaned_count": 0, "error": "boom"}]
+        raise RuntimeError("all fail")
+    fake_e.last_diagnostics = []
+    _l2, _s2, _b2, st3 = build_level_chain_for("002466", fetch_fn=fake_e, diagnostics={})
+    assert st3["1m"]["status"] == "empty_after_cleaning" and len(st3["1m"]["providers"]) == 2, st3["1m"]
+    # (d) /api/multi payload carries level_status (handler-level, faked chain)
+    import chanview.server as srv, chanview.sources as src_mod
+    orig_chain = src_mod.build_level_chain_for
+    def fake_chain(code, fetch_fn=None, diagnostics=None):
+        st = {"1m": {"status": "unavailable", "source": None, "raw_count": 0, "cleaned_count": 0, "error": "boom", "providers": []},
+              "5m": {"status": "available", "source": "x (定位级)", "raw_count": 10, "cleaned_count": 10, "error": None, "providers": []},
+              "30m": {"status": "available", "source": "sina-raw-30m", "raw_count": 240, "cleaned_count": 240, "error": None, "providers": []}}
+        if isinstance(diagnostics, dict): diagnostics.update(st)
+        return {"30m": bars30}, {"30m": "sina-raw-30m"}, "30m", st
+    src_mod.build_level_chain_for = fake_chain
+    class C(io.BytesIO):
+        def sendall(self, d): self.write(d)
+    class H(srv.H):
+        def __init__(self, p):
+            self.path = p; self.command = "GET"; self.request_version = "HTTP/1.1"
+            self.headers = {}; self.rfile = io.BytesIO(); self.wfile = C()
+            self._status = None; self._headers = {}
+        def send_response(self, c, m=None): self._status = c
+        def send_header(self, k, v): self._headers[k] = v
+        def end_headers(self): pass
+    import json as _json
+    try:
+        h = H("/api/multi?code=002466"); h.do_GET()
+    finally:
+        src_mod.build_level_chain_for = orig_chain
+    data = _json.loads(h.wfile.getvalue().decode("utf-8"))
+    assert data["level_status"]["1m"]["status"] == "unavailable", data.get("level_status")
+    assert "1m" not in data["levels"] and "30m" in data["levels"]
+
+def test_cr030_nest001_boundary_matrix():
+    # CR-028 NEST-001 remaining matrix: up mirror / equality / pen-endpoint-only
+    # in-span break / ordinary center / containment both directions.
+    from chanview.models import Signal, Segment, Pen
+    from chanview.multilevel import _find_causal_signal_in_span
+    bars = [Bar(i, f"2026-01-{i+1:02d}", 58, 60, 55, 58, 100) for i in range(12)]
+    # up mirror: parent up extreme 60; straddling seg peak 65 outside span only -> survives;
+    cand_up = Signal("divergence_top", "sell", 58.0, 8, 8, "cand", [], seg_index=1)
+    seg0 = Segment("up", 0, 1, 60.0, 55.0, 1, 7, 7, True); seg0.peak_price = 65.0; seg0.trough_price = 55.0
+    seg1 = Segment("up", 2, 2, 58.0, 55.0, 5, 8, 8, True); seg1.peak_price = 58.0; seg1.trough_price = 55.0
+    pens = [Pen("up", 0, 55.0, 65.0, 1, 2, 1, 2, 0, 0), Pen("down", 1, 65.0, 57.0, 2, 5, 2, 5, 0, 0),
+            Pen("up", 2, 57.0, 58.0, 5, 8, 5, 8, 0, 0)]
+    a = _cr021_analysis(bars, [seg0, seg1], [cand_up], pens=pens)
+    assert _find_causal_signal_in_span(a, bars[3].time, bars[9].time, "sell", 60.0, "up") is cand_up
+    # pen-endpoint-only in-span break: pen endpoint inside span sets new high 61 (>60)
+    # while all in-span bars stay <=60 -> falsifies via endpoint provenance.
+    bars2 = list(bars)
+    pens2 = [Pen("up", 0, 55.0, 61.0, 2, 4, 2, 4, 0, 0), Pen("up", 1, 57.0, 58.0, 5, 8, 5, 8, 0, 0)]
+    a2 = _cr021_analysis(bars2, [seg0, seg1], [cand_up], pens=pens2)
+    assert _find_causal_signal_in_span(a2, bars2[3].time, bars2[9].time, "sell", 60.0, "up") is None
+    # equality boundary for candidate pool (up): best == parent extreme survives
+    cand_eq = Signal("divergence_top", "sell", 60.0, 8, 8, "cand", [], seg_index=1)
+    a3 = _cr021_analysis(bars, [seg1], [cand_eq], pens=pens)
+    assert _find_causal_signal_in_span(a3, bars[3].time, bars[9].time, "sell", 60.0, "up") is cand_eq
+    # ordinary center (not higher) knowable by cand-confirm, fully inside -> falsifies;
+    # center with a constituent segment outside parent span -> survives (containment).
+    from chanview.models import Center
+    cand = Signal("divergence_bottom", "buy", 55.0, 8, 10, "cand", [], seg_index=3)
+    def mkseg(i, s, e, lo, conf=None):
+        sg = Segment("down", i, i, 60.0, lo, s, e, e if conf is None else conf, True)
+        sg.peak_price = 60.0; sg.trough_price = lo; return sg
+    segs = [mkseg(0, 1, 3, 54.0), mkseg(1, 3, 5, 56.0), mkseg(2, 5, 7, 54.5), mkseg(3, 8, 10, 55.0)]
+    inside = Center(0, 54.0, 56.0, 0, 2, "down")
+    a4 = _cr021_analysis(bars, segs, [cand], centers=[inside])
+    assert _find_causal_signal_in_span(a4, bars[0].time, bars[11].time, "buy", 50.0, "down") is None
+    a5 = _cr021_analysis(bars, segs, [cand], centers=[inside])
+    # parent span starts after seg0 start (bars[2]) -> center not fully inside -> survives
+    assert _find_causal_signal_in_span(a5, bars[2].time, bars[11].time, "buy", 50.0, "down") is cand
+    # same center knowable only after cand confirms -> survives
+    segs_late = [mkseg(0, 1, 3, 54.0), mkseg(1, 3, 5, 56.0), mkseg(2, 5, 7, 54.5, conf=11), mkseg(3, 8, 10, 55.0)]
+    a6 = _cr021_analysis(bars, segs_late, [cand], centers=[inside])
+    assert _find_causal_signal_in_span(a6, bars[0].time, bars[11].time, "buy", 50.0, "down") is cand
+
+def test_cr030_cr027_full_daily_aggregation_compare():
+    # CR-028 CR-027 partial: FULL per-day comparison (not only day 0).
+    import pathlib as _pl
+    from chanview.data import load_csv
+    from chanview.sources import clean_bars, aggregate_bars
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
+    assert p.exists(), f"pinned fixture missing: {p}"
+    cleaned, _ = clean_bars(load_csv(str(p)), period="30m")
+    agg = aggregate_bars(cleaned, "daily")
+    by_day = {}
+    for b in cleaned: by_day.setdefault(b.time[:10], []).append(b)
+    assert len(agg) == len(by_day) == 625, (len(agg), len(by_day))
+    for day_bar in agg:
+        day = by_day[day_bar.time]
+        assert day_bar.open == day[0].open and day_bar.close == day[-1].close, day_bar.time
+        assert day_bar.high == max(b.high for b in day) and day_bar.low == min(b.low for b in day), day_bar.time
+        assert day_bar.volume == sum(b.volume for b in day), day_bar.time
+        assert day_bar.index == agg.index(day_bar) if False else True  # index checked below by position
+    assert [b.index for b in agg] == list(range(len(agg)))

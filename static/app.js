@@ -160,7 +160,8 @@ async function loadMulti(){
     if(d.error){panel.textContent='错误: '+d.error;return;}
     let t=`级别链: 1分钟 → 5分钟 → 30分钟 → 日线 → 周线 (来源: ${JSON.stringify(d.sources)})\n\n各级别状态:\n`;
     for(const lv of ['1m','5m','30m','daily','weekly']){
-      const L=d.levels[lv]; if(!L){t+=` ${lv}: 无数据\n`;continue;}
+      const L=d.levels[lv];
+      if(!L){ const st=(d.level_status||{})[lv]; t+=` ${lv}: 无数据 (${st? `${st.status} err=${st.error||''} 原始=${st.raw_count} 清洗=${st.cleaned_count} 尝试=${JSON.stringify(st.providers||[])}`:'状态未知'})\n`; continue; }
       const p=L.posture||{};
       t+=` ${lv}: 笔${p.pens} 线段${p.segments} 中枢${p.centers} 信号${p.signals} 末信号=${p.last_signal? p.last_signal.kind+'@'+p.last_signal.price.toFixed(2):'(无)'} 末段=${p.last_segment? p.last_segment.direction+(p.last_segment.confirmed?'✓':'…(未确认)'):'-'}\n`;
     }
@@ -292,7 +293,8 @@ function renderMultiCharts(d){
   const box=$('multiCharts'); if(!box) return;
   box.style.display='block'; box.innerHTML='';
   LEVELS_ORDER.forEach(lv=>{
-    const L=d.levels[lv]; if(!L) return;
+    const L=d.levels[lv];
+    if(!L){ const st=(d.level_status||{})[lv]; const lab0=document.createElement('div'); lab0.className='miniLab'; lab0.textContent=`${lv} · 无数据 (${st? st.status+' '+((st.error||'')+'' ).slice(0,120):'状态未知'})`; box.appendChild(lab0); return; }
     const lab=document.createElement('div'); lab.className='miniLab';
     lab.textContent=`${lv} · ${L.source||''} · 末段=${L.posture&&L.posture.last_segment?L.posture.last_segment.direction:''} 末信号=${L.posture&&L.posture.last_signal?L.posture.last_signal.kind:''}`;
     const cv=document.createElement('canvas'); cv.className='mini'; cv.width=1200; cv.height=190; cv.dataset.level=lv;
