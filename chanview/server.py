@@ -103,6 +103,12 @@ class H(BaseHTTPRequestHandler):
                     bars = [b for b in bars if b.time <= at]
                 elif upto is not None:
                     bars = bars[:int(upto)]
+                if not bars:
+                    # e.g. a shared cursor time from another period predates
+                    # this period's first bar (count-limited fetch window):
+                    # explain instead of IndexError in _to_json/analyze.
+                    cut = at if at is not None else (f"upto={upto}" if upto is not None else "")
+                    return self._send(200, json.dumps({"error": f"该时刻({cut})早于 {period} 周期首根K线，区间为空；请切换周期时清除同步游标或选择更晚时刻（来源={src}，共 {total_bars} 根）", "code": code, "period": period, "at": at}, ensure_ascii=False))
                 a = analyze(bars)
                 payload = _to_json(a, bars, f"{code}@{src}")
                 payload["quote"] = quote

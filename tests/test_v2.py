@@ -999,3 +999,47 @@ def test_cr030_cr027_full_daily_aggregation_compare():
         assert day_bar.volume == sum(b.volume for b in day), day_bar.time
         assert day_bar.index == agg.index(day_bar) if False else True  # index checked below by position
     assert [b.index for b in agg] == list(range(len(agg)))
+
+# ---------------- CR-031: 30m period "list index out of range" ----------------
+
+def test_cr031_analyze_empty_at_before_first_bar_is_explained_not_indexerror():
+    # Repro: user selected 30m period -> "错误: list index out of range".
+    # Root cause: a shared CURSOR_TIME from daily (bare date) predates the
+    # count-limited 30m fetch window's first bar; `at` filtering empties the
+    # list and _to_json indexed bars[0]. /api/analyze must explain, not 500.
+    import io, json
+    import chanview.server as srv
+    from chanview.cli import _to_json
+    from chanview.engine import analyze as _analyze
+    # serializer layer: empty bars must not raise
+    payload = _to_json(_analyze([]), [], "test")
+    assert payload["bars"] == 0 and payload["time_range"] == [None, None], payload["time_range"]
+    bars30 = [Bar(i, f"2026-09-{1+i:02d} 10:00:00", 10, 11, 9, 10, 100) for i in range(40)]
+    class C(io.BytesIO):
+        def sendall(self, d): self.write(d)
+    class H(srv.H):
+        def __init__(self, p):
+            self.path = p; self.command = "GET"; self.request_version = "HTTP/1.1"
+            self.headers = {}; self.rfile = io.BytesIO(); self.wfile = C()
+            self._status = None; self._headers = {}
+        def send_response(self, c, m=None): self._status = c
+        def send_header(self, k, v): self._headers[k] = v
+        def end_headers(self): pass
+    orig = srv._bars_for
+    srv._bars_for = lambda code, count, use_cache_only=False, period="daily": (list(bars30), "test30m", {})
+    try:
+        h = H("/api/analyze?code=002466&period=30m&count=640&at=2026-01-05"); h.do_GET()
+        assert h._status == 200, h._status
+        data = json.loads(h.wfile.getvalue().decode("utf-8"))
+        assert "error" in data and "30m" in data["error"] and "list index" not in data["error"], data
+        h2 = H("/api/analyze?code=002466&period=30m&count=640&upto=0"); h2.do_GET()
+        assert h2._status == 200, h2._status
+        data2 = json.loads(h2.wfile.getvalue().decode("utf-8"))
+        assert "error" in data2 and "区间为空" in data2["error"], data2
+        # normal path still works
+        h3 = H("/api/analyze?code=002466&period=30m&count=640"); h3.do_GET()
+        assert h3._status == 200, h3._status
+        data3 = json.loads(h3.wfile.getvalue().decode("utf-8"))
+        assert "error" not in data3 and data3["bars"] == 40 and data3["period"] == "30m", data3.get("error")
+    finally:
+        srv._bars_for = orig

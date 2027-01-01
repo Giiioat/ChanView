@@ -152,7 +152,7 @@ function renderInfo(){
   $('info').textContent=t;
 }
 $('load').onclick=()=>load();
-if($('period'))$('period').onchange=()=>load();
+if($('period'))$('period').onchange=()=>{ CURSOR_TIME=null; load(); };
 async function loadMulti(){
   const code=$('code').value.trim()||'002466'; const panel=$('multiPanel'); panel.style.display='block'; panel.textContent='多级别加载中…';
   try{

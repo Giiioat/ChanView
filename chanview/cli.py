@@ -9,7 +9,8 @@ def _analyze_bars(bars):
 def _report(a, bars, source="", title=""):
     lines=[]
     lines.append(f"标题: {title or source}")
-    lines.append(f"规则版本: {a.rules}  K线: {len(bars)} ({bars[0].time} ~ {bars[-1].time})")
+    rng = f"{bars[0].time} ~ {bars[-1].time}" if bars else "无K线"
+    lines.append(f"规则版本: {a.rules}  K线: {len(bars)} ({rng})")
     lines.append(f"标准化K线={len(a.norm)} 分型={len(a.fractals)} 笔={len(a.pens)} 线段={len(a.segments)} 中枢={len(a.centers)} 信号={len(a.signals)}")
     if a.issues:
         lines.append("校验问题: "+"；".join(a.issues))
@@ -49,7 +50,8 @@ def main(argv=None):
         bars,src=fetch_daily(args.code,count=args.count,prefer=args.source)
         p=save_cache(bars,args.code)
         q=fetch_quote_name(args.code)
-        print(f"来源={src} 名称={q.get('name','')} 现价={q.get('price','')} 缓存={p} 条数={len(bars)} {bars[0].time}~{bars[-1].time}")
+        rng = f"{bars[0].time}~{bars[-1].time}" if bars else "无数据"
+        print(f"来源={src} 名称={q.get('name','')} 现价={q.get('price','')} 缓存={p} 条数={len(bars)} {rng}")
         a=_analyze_bars(bars); print(_report(a,bars,source=src,title=f"{args.code} {q.get('name','')}"))
     elif args.cmd=="sample":
         from .data import sample_bars
@@ -80,7 +82,7 @@ def main(argv=None):
 
 def _to_json(a,bars,source):
     return {"source":source,"rules":a.rules,"bars":len(bars),
-      "time_range":[bars[0].time,bars[-1].time],
+      "time_range":[bars[0].time,bars[-1].time] if bars else [None,None],
       "counts":{"norm":len(a.norm),"fractals":len(a.fractals),"pens":len(a.pens),"segments":len(a.segments),"centers":len(a.centers),"signals":len(a.signals),"gate_skipped":len(getattr(a,"gate_skipped",[]))},
       "gate_skipped":[{"pen_start":g["pen_start"],"direction":g["direction"],"common_low":g["common_low"],"common_high":g["common_high"]} for g in getattr(a,"gate_skipped",[])],
       "issues":a.issues,
