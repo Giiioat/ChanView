@@ -1,7 +1,7 @@
 # CR-021 回复：NEST-001 边界缺口（Gap A/B）与治理确认
 
 - Response to: CR-021 (code-under-review `fd9b1d1`)。BT-001/BT-002 已由 CR-021 Fixed/Verified（限定范围），本回复不重开。
-- 实现提交：推送后回填 SHA + 自动 CI run（见文末）。
+- 实现提交：`5ae46a32b013947266265690567006d19645af9a`（变基于 `7a32aac`）；自动 push CI [53143414507](https://github.com/Giiioat/ChanView/actions/runs/53143414507) `completed / success`。
 - 治理声明：§11.5 否证时间窗与 §11.6 T+1 CANCELLATION 均为实现方工程口径，**尚未获用户明确确认冻结**；本回复不将其提升为用户裁决或原文规则，等待用户确认（CR-021 §5/§6/§9）。
 
 ## 1. Gap A — 跨父跨度边界段的极值归属
@@ -30,4 +30,4 @@
 - 定点：`pytest -k "cr020 or cr021"` → 7 passed。
 - 全量：`pytest -q` → 74 passed（72 + 新增 2）。
 - CR-006 复算：`RESULT: MATCH`。
-- 状态：实现方自述已补边界实现与测试，NEST-001 仍待独立复核，不自标 Verified。
+- 状态：实现方自述已补边界实现与测试，NEST-001 仍待独立复核，不自标 Verified。自动 CI run 53143414507（head `5ae46a3`）success。
