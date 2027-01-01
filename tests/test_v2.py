@@ -609,3 +609,84 @@ def test_cr021_nest001_center_extension_governed_by_confirm_time():
                                        "buy", 50.0, "down")
     assert got2 is cand, got2
 
+
+# ---------------- CR-024: multilevel entry (backbone axis) ----------------
+
+def test_cr024_multilevel_backtest_backbone_axis_and_entrypoints():
+    import io, json
+    import chanview.backtest as bt
+    import chanview.multilevel as ml
+    from types import SimpleNamespace as _NS
+    bb = _cr020_bars(4)
+    _fake_a = _NS(pens=[], segments=[], centers=[], signals=[], issues=[])
+    fake_res = {"levels": {"30m": _fake_a}, "causal_nesting": [],
+                "formal_linkage": [{"level": "30m", "kind": "buy1", "side": "buy",
+                                    "price": 10.0, "chart_time": bb[1].time,
+                                    "confirm_time": bb[2].time, "formal": True,
+                                    "evidence": ["t"]}]}
+    orig_multi = ml.analyze_multi
+    ml.analyze_multi = lambda b: fake_res
+    try:
+        out, warm, a = bt.multilevel_backtest(
+            code="002466", start="2026-01-01",
+            bars_by_level={"30m": bb}, backbone="30m",
+            sources={"30m": "test"})
+        assert out["multilevel"] is True
+        assert out["multilevel_profile"] == "standard"
+        assert out["execution_axis"] == "30m" and out["backbone"] == "30m"
+        assert out["levels"] == ["30m"]
+        assert any(e["title"].startswith("D2") for e in out["causal_events"])
+        # buy discovered bar2 -> fill next backbone bar (bar3), backbone open
+        assert [t["side"] for t in out["trades"]] == ["BUY"], out["trades"]
+        assert out["trades"][0]["exec_bar"] == 3
+        # CLI parser exposes the flags
+        from chanview.cli import main as cli_main
+        import contextlib
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                cli_main(["backtest", "--help"])
+            assert "--multilevel" in buf.getvalue()
+        except SystemExit:
+            assert "--multilevel" in buf.getvalue()
+        # API handler: multilevel=1 routes to multilevel_backtest
+        import chanview.server as srv
+        seen = {}
+        orig_mb = bt.multilevel_backtest
+        def fake_mb(**kw):
+            seen.update(kw)
+            return ({"code": kw.get("code", "002466"), "level": "30m",
+                     "start": kw.get("start"), "return": 0.0,
+                     "final_value": 0.0, "final_cash": 0.0, "open_shares": 0,
+                     "bench_buyhold_return": 0.0, "metrics": {},
+                     "blocked_count": 0, "bars_total_warm": 4,
+                     "multilevel": True, "multilevel_profile": kw.get("profile"),
+                     "execution_axis": "30m", "backbone": "30m",
+                     "level_sources": {"30m": "test"}, "levels": ["30m"],
+                     "trades": []}, bb, _fake_a)
+        bt.multilevel_backtest = fake_mb
+        class _FakeConn(io.BytesIO):
+            def sendall(self, data):
+                try: self.write(data)
+                except Exception: pass
+        class _FakeHandler(srv.H):
+            def __init__(self, path):
+                self.path = path; self.command = "GET"
+                self.request_version = "HTTP/1.1"; self.headers = {}
+                self.rfile = io.BytesIO(); self.wfile = _FakeConn()
+                self._status = None; self._headers = {}
+            def send_response(self, code, message=None): self._status = code
+            def send_header(self, key, val): self._headers[key] = val
+            def end_headers(self): pass
+        try:
+            h = _FakeHandler("/api/backtest?code=002466&multilevel=1&profile=standard&start=2026-01-01")
+            h.do_GET()
+        finally:
+            bt.multilevel_backtest = orig_mb
+        assert h._status == 200, h._status
+        data = json.loads(h.wfile.getvalue().decode("utf-8"))
+        assert data["multilevel"] is True and data["execution_axis"] == "30m", data
+        assert seen.get("profile") == "standard", seen
+    finally:
+        ml.analyze_multi = orig_multi
+

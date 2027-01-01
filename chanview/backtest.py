@@ -387,7 +387,8 @@ def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=Non
                           "exact_in_prefix":(tr["signal"],tr["signal_bar"]) in keys,"same_chart_in_prefix":tr["signal_bar"] in charts,"ok":tr["signal_bar"] in charts})
         si=exec_res["start_i"]; bench=exec_bars[-1].close/exec_bars[si].open-1 if exec_bars else 0
         out={"code":code,"level":period,"start":start,"warmup":warmup_from,"source":src,"multilevel":bool(multilevel),
-             "profile":{"buy_kinds":sorted(BUY_KINDS),"sell_kinds":sorted(SELL_KINDS),"slippage_bps":slippage_bps,"limit_pct":limit_pct},
+             "multilevel_profile":profile if multilevel else None,
+             "profile":{"buy_kinds":sorted(BUY_KINDS),"sell_kinds":sorted(SELL_KINDS),"slippage_bps":slippage_bps,"limit_pct":limit_pct,"multilevel_profile":profile if multilevel else None},
              "bars_total_warm":len(warm),"engine_full_summary_only":{"pens":len(a.pens),"segments":len(a.segments),"centers":len(a.centers),"signals_total_full":len(a.signals)},
              "issues":a.issues,"trades":exec_res["trades"],"final_value":exec_res["final_value"],"final_cash":exec_res["final_cash"],
              "open_shares":exec_res["shares"],"return":exec_res["return"],"bench_buyhold_return":bench,
@@ -397,6 +398,44 @@ def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=Non
         return out,warm,a
     finally:
         BUY_KINDS, SELL_KINDS = orig_buy, orig_sell
+
+def multilevel_backtest(code="002466", start="2026-01-01", cash0=1_000_000.0,
+                        slippage_bps=0.0, limit_pct=None, profile="standard",
+                        bars_by_level=None, chain_fn=None, exec_bars=None,
+                        backbone=None, sources=None):
+    """CR-024 (user decision, backbone-axis execution): multi-level causal
+    backtest exposed to CLI/API.
+
+    Level chain comes from ``build_level_chain_for`` (single backbone series,
+    coarser levels aggregated, finer locator levels fetched separately)
+    unless ``bars_by_level``/``chain_fn`` is injected. Execution axis is the
+    backbone axis (30m preferred, then 5m, then daily -- the same axis
+    ``discover_multilevel_signals`` anchors discovery_idx on): events fill
+    at the next backbone bar open via ``causal_execute_events``. Returns
+    ``(out, warm, analysis)`` like ``run_generic``, with ``out`` enriched by
+    ``execution_axis``/``backbone``/``level_sources``/``levels``."""
+    if bars_by_level is None:
+        if chain_fn is None:
+            from .sources import build_level_chain_for
+            chain_fn = build_level_chain_for
+        bars_by_level, sources, backbone = chain_fn(code)
+    if backbone is None:
+        backbone = next((lv for lv in ("30m", "5m", "daily")
+                         if bars_by_level.get(lv)),
+                        list(bars_by_level)[-1])
+    bb = bars_by_level[backbone]
+    out, warm, a = run_generic(code=code, period=backbone, start=start,
+                               cash0=cash0, slippage_bps=slippage_bps,
+                               limit_pct=limit_pct, bars=bb,
+                               exec_bars=exec_bars if exec_bars is not None else bb,
+                               multilevel=True, bars_by_level=bars_by_level,
+                               profile=profile)
+    out["execution_axis"] = backbone
+    out["backbone"] = backbone
+    out["level_sources"] = sources or {}
+    out["levels"] = sorted(bars_by_level.keys())
+    return out, warm, a
+
 
 def run_and_save(path="results/backtest_generic.json", **kw):
     out,warm,a=run_generic(**kw)

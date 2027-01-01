@@ -114,6 +114,15 @@ MACD面积仅辅助证据。第一类=趋势背驰端点；第二类=第一类�
 - 其余挂起订单（买入订单、未被 T+1 顺延过的卖出订单）维持 one-shot：
   仅在下一根执行 K 线开盘尝试一次，失败即失效。
 
+### 11.7 多级别回测入口与执行轴（用户裁决，CR-024，2027-01-01）
+- 入口：CLI `backtest --multilevel [--profile standard|formal_only|other]` 与
+  `/api/backtest?multilevel=1&profile=...`；级别链复用 `build_level_chain_for`
+  （单一骨干序列、粗级别聚合、细级别定位级），helper 为
+  `backtest.multilevel_backtest`。未带 `--multilevel`/`multilevel=1` 时行为不变（单级别）。
+- 执行轴（骨干轴，用户裁决）：D1 因果区间套与 D2 正式联立事件锚在骨干轴
+  （30m 优先，其次 5m、daily，与 `discover_multilevel_signals` 一致），
+  在骨干轴下一根 K 线开盘经 `causal_execute_events` 成交；不使用最细级别轴成交。
+- 输出元数据：`multilevel/multilevel_profile/execution_axis/backbone/level_sources/levels`。
 
 ## 12. H2 严格递归原型（2026-12-30，非生产路径）
 

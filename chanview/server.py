@@ -161,7 +161,6 @@ class H(BaseHTTPRequestHandler):
                 rows = scan_codes(codes, period=period, count=count)
                 return self._send(200, json.dumps({"codes": codes, "period": period, "rows": rows}, ensure_ascii=False))
             if u.path == "/api/backtest":
-                from .backtest import run_generic
                 code = (q.get("code") or ["002466"])[0]
                 period = (q.get("period") or ["30m"])[0]
                 start = (q.get("start") or ["2026-01-01"])[0]
@@ -169,11 +168,23 @@ class H(BaseHTTPRequestHandler):
                 slip = float((q.get("slippage_bps") or ["0"])[0])
                 limit_pct = (q.get("limit_pct") or [None])[0]
                 limit_pct = float(limit_pct) if limit_pct not in (None, "", "none") else None
-                bars, src, _q = _bars_for(code, 5000, period=period)
-                out, _warm, _a = run_generic(code=code, period=period, start=start, cash0=cash0, bars=bars, slippage_bps=slip, limit_pct=limit_pct)
-                summary = {k: out.get(k) for k in ("code","level","start","return","final_value","final_cash","open_shares","bench_buyhold_return","metrics","blocked_count","bars_total_warm")}
+                # CR-024: multilevel=1 -> D1/D2 causal events on backbone axis.
+                multilevel = (q.get("multilevel") or ["0"])[0] in ("1", "true", "True")
+                profile = (q.get("profile") or ["standard"])[0]
+                if multilevel:
+                    from .backtest import multilevel_backtest
+                    out, _warm, _a = multilevel_backtest(
+                        code=code, start=start, cash0=cash0,
+                        slippage_bps=slip, limit_pct=limit_pct, profile=profile)
+                    src = out.get("level_sources", {})
+                else:
+                    from .backtest import run_generic
+                    bars, src, _q = _bars_for(code, 5000, period=period)
+                    out, _warm, _a = run_generic(code=code, period=period, start=start, cash0=cash0, bars=bars, slippage_bps=slip, limit_pct=limit_pct)
+                summary = {k: out.get(k) for k in ("code","level","start","return","final_value","final_cash","open_shares","bench_buyhold_return","metrics","blocked_count","bars_total_warm","multilevel","multilevel_profile","execution_axis","backbone","level_sources","levels")}
                 summary["trades"] = out.get("trades", [])
-                summary["source"] = src
+                if not multilevel:
+                    summary["source"] = src
                 return self._send(200, json.dumps(summary, ensure_ascii=False))
             return self._send(404, json.dumps({"error": "not found"}))
         except Exception as e:
