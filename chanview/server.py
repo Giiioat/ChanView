@@ -38,6 +38,19 @@ def _level_bars(code, period, base_bars):
         pass
     return None, "unavailable"
 
+def _validate_fresh_bars(value):
+    """SCAN-001 contract: fresh_bars must be a non-negative int.
+
+    Booleans, floats/strings, and negative values are rejected (ValueError)
+    rather than silently clamped, so a malformed query cannot be mistaken
+    for a deliberate freshness window. ``fresh_bars=0`` means only a signal
+    confirmed on the final bar itself alerts.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"fresh_bars must be a non-negative integer, got {value!r}")
+    return value
+
+
 def scan_codes(codes, period="daily", count=640, fresh_bars=3):
     """G2 scanner (cache-first, no look-ahead): per-code level posture and
     latest signal alert. Never trades; alerts are informational.
@@ -47,6 +60,7 @@ def scan_codes(codes, period="daily", count=640, fresh_bars=3):
     months-old signal does not re-alert on every scan. The underlying
     signal kind is always reported as ``alert_if_fresh`` and the age as
     ``signal_age_bars`` for callers that want the unfiltered view."""
+    fresh_bars = _validate_fresh_bars(fresh_bars)
     from .multilevel import level_posture
     rows = []
     for code in codes:
@@ -71,7 +85,7 @@ def scan_codes(codes, period="daily", count=640, fresh_bars=3):
             age = last.get("bars_since_confirm")
             if age is None and a.signals:
                 age = len(bars) - 1 - a.signals[-1].confirm_idx
-            fresh = age is not None and 0 <= age <= max(0, int(fresh_bars))
+            fresh = age is not None and 0 <= age <= fresh_bars
             alert = alert_if_fresh if fresh else None
             rows.append({"code": code, "period": period, "source": src, "bars": len(bars),
                          "counts": {"pens": len(a.pens), "segments": len(a.segments), "centers": len(a.centers), "signals": len(a.signals)},
@@ -203,8 +217,11 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/scan":
                 codes = (q.get("codes") or ["002466"])[0].split(",")
                 period = (q.get("period") or ["daily"])[0]
-                count = int((q.get("count") or ["640"])[0])
-                fresh_bars = int((q.get("fresh_bars") or ["3"])[0])
+                try:
+                    count = int((q.get("count") or ["640"])[0])
+                    fresh_bars = _validate_fresh_bars(int((q.get("fresh_bars") or ["3"])[0]))
+                except (TypeError, ValueError) as _ve:
+                    return self._send(400, json.dumps({"error": f"invalid count/fresh_bars: {_ve}", "codes": codes, "period": period}, ensure_ascii=False))
                 rows = scan_codes(codes, period=period, count=count, fresh_bars=fresh_bars)
                 return self._send(200, json.dumps({"codes": codes, "period": period, "fresh_bars": fresh_bars, "rows": rows}, ensure_ascii=False))
             if u.path == "/api/backtest":

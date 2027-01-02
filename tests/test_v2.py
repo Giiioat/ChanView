@@ -1668,3 +1668,113 @@ def test_cr038_tracked_fixture_multilevel_backtest_baseline():
     # no-lookahead invariant on every causal event
     for ev in out["causal_events"]:
         assert ev["discovery_time"] >= ev["chart_time"]
+
+# ---------------- CR-040: SCAN-001 handler, NEST production branch, PERF-001 metrics ----------------
+
+def test_cr040_scan_handler_fresh_bars_contract():
+    # CR-039 §5 SCAN-001: real H.do_GET /api/scan must parse fresh_bars,
+    # echo it, gate alerts, and reject invalid values with 400 (not clamp).
+    import json as _json
+    import chanview.server as srv
+    from chanview.data import sample_bars
+    from chanview.engine import analyze as _an
+    _srv, H = _cr037_handler()
+    bars = sample_bars(600)
+    last = _an(bars).signals[-1]
+    age = len(bars) - 1 - last.confirm_idx
+    orig = srv._bars_for
+    srv._bars_for = lambda code, count, use_cache_only=False, period="daily": (list(bars), "pinned", {})
+    try:
+        h = H("/api/scan?codes=002466&period=daily"); h.do_GET()
+        assert h._status == 200, h._status
+        d = _json.loads(h.wfile.getvalue().decode())
+        assert d["fresh_bars"] == 3 and d["rows"][0]["signal_age_bars"] == age
+        h = H(f"/api/scan?codes=002466&period=daily&fresh_bars={age}"); h.do_GET()
+        assert h._status == 200
+        d = _json.loads(h.wfile.getvalue().decode())
+        assert d["fresh_bars"] == age and d["rows"][0]["signal_fresh"] is True
+        assert d["rows"][0]["alert"] == d["rows"][0]["alert_if_fresh"]
+        for bad in ("fresh_bars=-1", "fresh_bars=abc", "fresh_bars=1.5"):
+            h = H(f"/api/scan?codes=002466&period=daily&{bad}"); h.do_GET()
+            assert h._status == 400, (bad, h._status, h.wfile.getvalue())
+            assert "fresh_bars" in _json.loads(h.wfile.getvalue().decode()).get("error", "")
+        for bad_fn in (-1, 1.5, "3", True, None):
+            try:
+                srv.scan_codes(["002466"], fresh_bars=bad_fn); raise AssertionError(bad_fn)
+            except ValueError:
+                pass
+    finally:
+        srv._bars_for = orig
+
+def test_cr040_nest_production_segment_branch_isolation():
+    # CR-039 §4: candidate must survive initial price-pool filter, then be
+    # invalidated specifically by the confirmed-segment branch. Centers are
+    # stripped on a COPY to isolate that branch; all segments/pens/signals
+    # remain real-engine output from the tracked 30m fixture.
+    import copy as _copy
+    import pathlib as _pl
+    from chanview.data import load_csv
+    from chanview.sources import aggregate_bars
+    from chanview.engine import analyze
+    from chanview.multilevel import _find_causal_signal_in_span, _seg_span_times, _time_of
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv"); assert p.exists()
+    b30 = load_csv(str(p))[-4500:]
+    bd = aggregate_bars(b30, "daily")
+    ac, af_full = analyze(bd), analyze(b30)
+    parent = next(s for s in ac.segments if s.direction == "down" and _seg_span_times(ac.bars, s) == ("2024-11-13", "2025-04-18"))
+    st, et = _seg_span_times(ac.bars, parent)
+    assert parent.low == 27.2 and parent.high == 44.58
+    # price-pool precondition on REAL extreme: best (min) candidate >= 27.2
+    def _in(s):
+        tt = _time_of(af_full.bars, s.chart_idx)
+        return tt is not None and st <= tt <= et
+    cands = [s for s in af_full.signals if s.side == "buy" and ("divergence" in s.kind or s.kind in ("buy1", "sell1")) and _in(s)]
+    assert cands and min(s.price for s in cands) == 33.77 >= parent.low
+    af = _copy.copy(af_full); af.centers = []; af.higher_centers = []
+    cand = _find_causal_signal_in_span(af, st, et, "buy", parent.low / 10, "down")
+    assert cand is not None and cand.kind == "pan_divergence_bottom" and cand.price == 33.77
+    assert cand in af_full.signals and cand.seg_index is not None
+    # real extreme: segment branch falsifies (not pool, proven above)
+    assert _find_causal_signal_in_span(af, st, et, "buy", parent.low, "down") is None
+    # equality with breaker in-span low survives (strict break only)
+    assert _find_causal_signal_in_span(af, st, et, "buy", 24.44, "down") is cand
+    # breaker provenance: confirmed finer segment, confirm <= cand confirm,
+    # in-span low strictly below parent extreme
+    cct = _time_of(af.bars, cand.confirm_idx)
+    assert cct == "2025-04-07 10:30:00"
+    pidx = [k for k, b in enumerate(af.bars) if st <= b.time <= et]; plo, phi = pidx[0], pidx[-1]
+    found = []
+    for seg in af.segments:
+        if not getattr(seg, "confirmed", True): continue
+        sst = _time_of(af.bars, seg.start_chart_idx); een = _time_of(af.bars, seg.end_chart_idx)
+        sct = _time_of(af.bars, seg.confirm_idx)
+        if None in (sst, een, sct) or een < st or sst > et or sct > cct: continue
+        if sst >= st and een <= et:
+            lo = seg.low
+        else:
+            lk = max(seg.start_chart_idx, plo); hk = min(seg.end_chart_idx, phi)
+            vals = [af.bars[k].low for k in range(lk, hk + 1)]
+            for pen in af.pens[seg.pen_start:seg.pen_end + 1]:
+                if plo <= pen.start_chart_idx <= phi: vals.append(pen.start_price)
+                if plo <= pen.end_chart_idx <= phi: vals.append(pen.end_price)
+            lo = min(vals) if vals else None
+        if lo is not None and lo < parent.low:
+            found.append((seg, lo, sct))
+    assert found and min(x[1] for x in found) == 24.44, [(x[1], x[2]) for x in found]
+
+def test_cr040_perf001_metrics_expectancy_exposure():
+    # CR-039 §6 PERF-001: expectancy/distribution/exposure must be explicit;
+    # zero closed trades -> expectancy None (not 0), open position flagged.
+    from chanview.backtest import compute_metrics
+    trades = [{"side": "BUY", "exec_bar": 1, "qty": 1000, "price": 10, "fee": 5},
+              {"side": "SELL", "exec_bar": 11, "qty": 1000, "price": 12, "fee": 20},
+              {"side": "BUY", "exec_bar": 20, "qty": 1000, "price": 15, "fee": 5}]
+    m = compute_metrics(trades, [1000000, 1100000, 900000, 1200000], 1000000, bars_held=100)
+    assert m["closed_trades"] == 1 and m["wins"] == 1 and m["losses"] == 0 and m["win_rate"] == 1.0
+    assert m["expectancy"] == 1975.0 and m["total_pnl"] == 1975.0
+    assert m["gross_profit"] == 1975.0 and m["gross_loss"] == 0.0 and m["profit_factor"] is None
+    assert m["avg_holding_bars"] == 10.0 and m["exposure_bars"] == 10 and m["exposure_share"] == 0.1
+    assert m["buys"] == 2 and m["sells"] == 1 and m["open_position"] is True
+    m0 = compute_metrics(trades[2:], [1000000], 1000000)
+    assert m0["closed_trades"] == 0 and m0["expectancy"] is None and m0["win_rate"] is None
+    assert m0["open_position"] is True and m0["best_pnl"] is None

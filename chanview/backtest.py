@@ -70,27 +70,54 @@ def load_adjusted_30m(raw30="data_cache/sz002466_30m_sinaraw.csv",
                        round(b.low*f,4), round(b.close*f,4), b.volume))
     return adj
 
-def compute_metrics(trades, equity_values, cash0=1_000_000.0):
-    """F2 metrics: max drawdown from equity curve, round-trip win rate."""
+def compute_metrics(trades, equity_values, cash0=1_000_000.0, bars_held=None):
+    """F2 + CR-039 PERF-001 metrics: drawdown, round-trip expectancy and
+    distribution, exposure/holding stats when bar counts are supplied.
+
+    Round trips pair each SELL with the preceding unmatched BUY (the
+    executor is single-position). ``pnl`` is net of both legs' fees.
+    ``expectancy``/``avg_pnl`` are None with zero closed trades -- a
+    regression fixture with no round trip must not read as 0 expectancy.
+    ``bars_held`` (executor equity-bar count) enables exposure share;
+    per-trade holding bars use exec_bar deltas when present.
+    """
     peak = cash0; max_dd = 0.0
     for v in equity_values:
         peak = max(peak, v)
         if peak > 0:
             max_dd = max(max_dd, (peak - v) / peak)
-    closed = 0; wins = 0; entry = None
+    pnls = []; hold_bars = []; entry = None; buys = sells = 0
+    gross_loss = 0.0; gross_profit = 0.0
     for tr in trades:
         if tr["side"] == "BUY":
-            entry = tr
+            buys += 1; entry = tr
         elif tr["side"] == "SELL" and entry is not None:
-            closed += 1
+            sells += 1
             proceeds = tr["qty"] * tr["price"] - tr.get("fee", 0)
             cost = entry["qty"] * entry["price"] + entry.get("fee", 0)
-            if proceeds > cost:
-                wins += 1
+            pnl = proceeds - cost; pnls.append(pnl)
+            if pnl > 0: gross_profit += pnl
+            else: gross_loss += -pnl
+            if "exec_bar" in entry and "exec_bar" in tr:
+                hold_bars.append(max(0, tr["exec_bar"] - entry["exec_bar"]))
             entry = None
+    closed = len(pnls); wins = sum(1 for x in pnls if x > 0)
     return {"max_drawdown": max_dd, "closed_trades": closed, "wins": wins,
+            "losses": closed - wins,
             "win_rate": (wins / closed) if closed else None,
-            "num_trades": len(trades)}
+            "num_trades": len(trades), "buys": buys, "sells": sells,
+            "open_position": entry is not None,
+            "expectancy": (sum(pnls) / closed) if closed else None,
+            "avg_pnl": (sum(pnls) / closed) if closed else None,
+            "total_pnl": sum(pnls) if closed else 0.0,
+            "gross_profit": gross_profit, "gross_loss": gross_loss,
+            "profit_factor": (gross_profit / gross_loss) if gross_loss > 0 else None,
+            "best_pnl": max(pnls) if pnls else None,
+            "worst_pnl": min(pnls) if pnls else None,
+            "avg_holding_bars": (sum(hold_bars) / len(hold_bars)) if hold_bars else None,
+            "exposure_bars": sum(hold_bars) if hold_bars else None,
+            "exposure_share": (sum(hold_bars) / bars_held) if (hold_bars and bars_held) else None,
+            "equity_bars": bars_held}
 
 def limit_pct_for_code(code, is_st=False, listing_trading_days=None):
     """Trading-rule table (A-share daily price limits), per CR-034/CR-035 BT-005.
@@ -412,7 +439,7 @@ def causal_execute_events(bars, events, start="2026-01-01", cash0=1_000_000.0,
             elif shares==0 and buys: pending=(buys[0],"buy")
         equity.append((i, eb[i].time, cash + shares * eb[i].close))
     final_value=cash+shares*eb[-1].close
-    metrics = compute_metrics(trades, [v for _,_,v in equity], cash0)
+    metrics = compute_metrics(trades, [v for _,_,v in equity], cash0, bars_held=len(eb))
     return {"trades":trades,"final_cash":cash,"shares":shares,"final_value":final_value,"return":final_value/cash0-1,"start_i":start_i,"start_time":eb[start_i].time,
             "equity_curve": equity, "metrics": metrics, "blocked": blocked, "blocked_count": len(blocked)}
 
