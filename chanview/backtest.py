@@ -96,9 +96,11 @@ def limit_pct_for_code(code, is_st=False, listing_trading_days=None):
     """Trading-rule table (A-share daily price limits), per CR-034/CR-035 BT-005.
 
     ``listing_trading_days`` is the 1-based listing-session index (first
-    session after IPO == 1); ``None`` means unknown/mature listing and the
-    steady-state band applies. Values <1 (or non-integer) raise ValueError
-    rather than silently assuming a mature stock.
+    session after IPO == 1); ``None`` means unknown and the steady-state
+    band applies -- callers must surface this assumption (run_generic
+    profile records ``listing_age_assumption=unknown_assumed_mature``).
+    Values <1 (or non-integer) raise ValueError rather than silently
+    assuming a mature stock.
 
     No-limit IPO windows (current SSE/SZSE/BSE rules):
     - Main board (10% steady, ST 5%): first 5 sessions unlimited.
@@ -529,7 +531,7 @@ def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=Non
         out={"code":code,"level":period,"start":start,"warmup":warmup_from,"source":src,"multilevel":bool(multilevel),
              "multilevel_profile":profile if multilevel else None,
              "weekly_pan_bottom_as_buy":bool(weekly_pan_bottom_as_buy),
-             "profile":{"buy_kinds":sorted(BUY_KINDS),"sell_kinds":sorted(SELL_KINDS),"slippage_bps":slippage_bps,"limit_pct":resolved_limit_pct,"limit_pct_requested":limit_pct,"multilevel_profile":profile if multilevel else None,"weekly_pan_bottom_as_buy":bool(weekly_pan_bottom_as_buy)},
+             "profile":{"buy_kinds":sorted(BUY_KINDS),"sell_kinds":sorted(SELL_KINDS),"slippage_bps":slippage_bps,"limit_pct":resolved_limit_pct,"limit_pct_requested":limit_pct,"is_st":bool(is_st),"listing_trading_days":listing_trading_days,"listing_age_assumption":("unknown_assumed_mature" if (listing_trading_days is None and isinstance(limit_pct,str) and limit_pct.lower()=="auto") else "provided_or_not_auto"),"multilevel_profile":profile if multilevel else None,"weekly_pan_bottom_as_buy":bool(weekly_pan_bottom_as_buy)},
              "bars_total_warm":len(warm),"engine_full_summary_only":{"pens":len(a.pens),"segments":len(a.segments),"centers":len(a.centers),"signals_total_full":len(a.signals)},
              "issues":a.issues,"trades":exec_res["trades"],"final_value":exec_res["final_value"],"final_cash":exec_res["final_cash"],
              "open_shares":exec_res["shares"],"return":exec_res["return"],"bench_buyhold_return":bench,

@@ -1416,3 +1416,186 @@ def test_cr036_nest001_downward_combinatorial_matrix():
     seg0l = Segment("down", 0, 1, 60.0, 40.0, 1, 7, 9, True); seg0l.peak_price = 60.0; seg0l.trough_price = 40.0
     a = _cr021_analysis(bars, [seg0l, seg1], [cand], pens=pens_in)
     assert _find_causal_signal_in_span(a, bars[3].time, bars[9].time, "buy", 50.0, "down") is cand
+
+# ---------------- CR-037: API e2e metadata echo, H2 exact freeze, NEST full bidirectional matrix ----------------
+
+def test_cr037_api_backtest_metadata_e2e_single_and_multilevel():
+    # Real /api/backtest handler: query metadata must reach run_generic AND
+    # be echoed back in summary["profile"] (server.py whitelists "profile").
+    import io, json as _json
+    import chanview.server as srv
+    import chanview.backtest as bt
+    srv_, H = _cr037_handler()
+    orig_rg, orig_ml, orig_bars = bt.run_generic, bt.multilevel_backtest, srv._bars_for
+    seen = {}
+    def fake_rg(**kw):
+        seen.update(kw)
+        return {"code": kw.get("code"), "level": kw.get("period"), "start": kw.get("start"),
+                "return": 0.0, "final_value": 1e6, "final_cash": 1e6, "open_shares": 0,
+                "bench_buyhold_return": 0.0, "metrics": {}, "blocked_count": 0,
+                "bars_total_warm": 10, "multilevel": False, "trades": [], "source": "stub",
+                "profile": {"limit_pct": 0.05, "limit_pct_requested": "auto", "is_st": kw.get("is_st"),
+                            "listing_trading_days": kw.get("listing_trading_days")}}, [], None
+    def fake_ml(**kw):
+        seen.update(kw)
+        return {"code": kw.get("code"), "level": "30m", "start": kw.get("start"),
+                "return": 0.0, "final_value": 1e6, "final_cash": 1e6, "open_shares": 0,
+                "bench_buyhold_return": 0.0, "metrics": {}, "blocked_count": 0,
+                "bars_total_warm": 10, "multilevel": True, "multilevel_profile": kw.get("profile"),
+                "execution_axis": "30m", "backbone": "30m", "level_sources": {}, "levels": ["30m"],
+                "trades": [], "profile": {"limit_pct": None, "limit_pct_requested": "auto", "is_st": kw.get("is_st"),
+                            "listing_trading_days": kw.get("listing_trading_days")}}, [], None
+    bt.run_generic, bt.multilevel_backtest = fake_rg, fake_ml
+    srv._bars_for = lambda code, count, use_cache_only=False, period="daily": ([], "stub", {})
+    try:
+        h = H("/api/backtest?code=002466&period=30m&limit_pct=auto&is_st=1&listing_trading_days=3"); h.do_GET()
+        assert h._status == 200, h._status
+        d = _json.loads(h.wfile.getvalue().decode())
+        assert seen.get("is_st") is True and seen.get("listing_trading_days") == 3 and seen.get("limit_pct") == "auto", seen
+        assert d["profile"] == {"limit_pct": 0.05, "limit_pct_requested": "auto", "is_st": True, "listing_trading_days": 3}, d.get("profile")
+        seen.clear()
+        h = H("/api/backtest?code=600000&multilevel=1&limit_pct=auto&listing_trading_days=2"); h.do_GET()
+        assert h._status == 200, h._status
+        d = _json.loads(h.wfile.getvalue().decode())
+        assert seen.get("listing_trading_days") == 2 and seen.get("is_st") is False, seen
+        assert d["profile"]["listing_trading_days"] == 2 and d["profile"]["limit_pct"] is None, d.get("profile")
+        # invalid listing age -> 500 with explicit error, not silent mature-stock assumption
+        def boom_rg(**kw):
+            from chanview.backtest import resolve_limit_pct
+            resolve_limit_pct(kw.get("code"), kw.get("limit_pct"), is_st=kw.get("is_st"), listing_trading_days=kw.get("listing_trading_days"))
+            return fake_rg(**kw)
+        bt.run_generic = boom_rg
+        h = H("/api/backtest?code=002466&limit_pct=auto&listing_trading_days=0"); h.do_GET()
+        assert h._status == 500, h._status
+        d = _json.loads(h.wfile.getvalue().decode())
+        assert "listing_trading_days" in d.get("error", ""), d
+    finally:
+        bt.run_generic, bt.multilevel_backtest, srv._bars_for = orig_rg, orig_ml, orig_bars
+
+def _cr037_handler():
+    import io
+    import chanview.server as srv
+    class C(io.BytesIO):
+        def sendall(self, d): self.write(d)
+    class H(srv.H):
+        def __init__(self, p):
+            self.path = p; self.command = "GET"; self.request_version = "HTTP/1.1"
+            self.headers = {}; self.rfile = io.BytesIO(); self.wfile = C()
+            self._status = None; self._headers = {}
+        def send_response(self, c, m=None): self._status = c
+        def send_header(self, k, v): self._headers[k] = v
+        def end_headers(self): pass
+    return srv, H
+
+def test_cr037_h2_exact_discrepancy_freeze():
+    # CR-034 §8: freeze exact counts as a machine-readable baseline (not just invariants).
+    import pathlib as _pl
+    from chanview.data import load_csv, sample_bars
+    from chanview.sources import aggregate_bars
+    from chanview.recursive import diff_report
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv"); assert p.exists()
+    b30 = [Bar(i, b.time, b.open, b.high, b.low, b.close, b.volume) for i, b in enumerate(load_csv(str(p))[-1600:])]
+    bd = aggregate_bars(b30, "daily"); bw = aggregate_bars(bd, "weekly")
+    rep = diff_report({"30m": b30, "daily": bd, "weekly": bw})
+    assert rep["levels"]["30m"] == {"recursive_centers": 5, "production_centers": 5, "matched_zones": 5,
+        "recursive_only": 0, "production_only": 0, "recursive_higher": 4, "production_higher": 4,
+        "recursive_units": 5, "production_segments": 24}, rep["levels"]["30m"]
+    assert rep["levels"]["daily"] == {"recursive_centers": 1, "production_centers": 0, "matched_zones": 0,
+        "recursive_only": 1, "production_only": 0, "recursive_higher": 0, "production_higher": 0,
+        "recursive_units": 5, "production_segments": 2}, rep["levels"]["daily"]
+    assert rep["levels"]["weekly"] == {"recursive_centers": 0, "production_centers": 0, "matched_zones": 0,
+        "recursive_only": 0, "production_only": 0, "recursive_higher": 0, "production_higher": 0,
+        "recursive_units": 1, "production_segments": 1}, rep["levels"]["weekly"]
+    rep2 = diff_report({"daily": sample_bars(240)})
+    assert rep2["levels"]["daily"] == {"recursive_centers": 1, "production_centers": 1, "matched_zones": 1,
+        "recursive_only": 0, "production_only": 0, "recursive_higher": 0, "production_higher": 0,
+        "recursive_units": 1, "production_segments": 8}, rep2["levels"]["daily"]
+
+def test_cr037_nest001_full_bidirectional_factorial():
+    # Factorial over the remaining §11.5 axes in BOTH directions:
+    # provenance {in-span bar, pen-endpoint-only, out-of-span only, equality}
+    # x knowability {confirmed<=cand, unconfirmed, confirmed>cand} x direction {up,down}.
+    from chanview.models import Signal, Segment, Pen
+    from chanview.multilevel import _find_causal_signal_in_span
+    bars = [Bar(i, f"2026-01-{i+1:02d}", 58, 60, 55, 58, 100) for i in range(12)]
+    def up_case(provenance, knowability):
+        cand = Signal("divergence_top", "sell", 58.0, 8, 8, "cand", [], seg_index=1)
+        seg1 = Segment("up", 2, 2, 58.0, 55.0, 5, 8, 8, True); seg1.peak_price = 58.0; seg1.trough_price = 55.0
+        conf = {"ok": 7, "unconf": 7, "late": 9}[knowability]
+        confirmed = knowability != "unconf"
+        seg0 = Segment("up", 0, 1, 60.0, 55.0, 1, 7, conf, confirmed); seg0.peak_price = 99.0; seg0.trough_price = 55.0
+        if provenance == "bar":
+            b = list(bars); b[6] = Bar(6, b[6].time, 58, 61, 55, 58, 100)
+            pens = [Pen("up", 0, 55.0, 60.0, 1, 7, 1, 7, 0, 0)]
+        elif provenance == "pen":
+            b = list(bars); pens = [Pen("up", 0, 57.0, 61.0, 4, 6, 4, 6, 0, 0)]
+        elif provenance == "out":
+            b = list(bars); pens = [Pen("up", 0, 55.0, 65.0, 1, 2, 1, 2, 0, 0)]
+        else:  # equality endpoint == 60
+            b = list(bars); pens = [Pen("up", 0, 57.0, 60.0, 4, 6, 4, 6, 0, 0)]
+        a = _cr021_analysis(b, [seg0, seg1], [cand], pens=pens)
+        return _find_causal_signal_in_span(a, b[3].time, b[9].time, "sell", 60.0, "up") is cand
+    def down_case(provenance, knowability):
+        cand = Signal("divergence_bottom", "buy", 55.0, 8, 8, "cand", [], seg_index=1)
+        seg1 = Segment("down", 2, 2, 58.0, 55.0, 5, 8, 8, True); seg1.peak_price = 58.0; seg1.trough_price = 55.0
+        conf = {"ok": 7, "unconf": 7, "late": 9}[knowability]
+        confirmed = knowability != "unconf"
+        seg0 = Segment("down", 0, 1, 60.0, 40.0, 1, 7, conf, confirmed); seg0.peak_price = 60.0; seg0.trough_price = 40.0
+        if provenance == "bar":
+            b = list(bars); b[6] = Bar(6, b[6].time, 52, 54, 48, 52, 100)
+            pens = [Pen("down", 0, 60.0, 50.0, 1, 7, 1, 7, 0, 0)]
+        elif provenance == "pen":
+            b = list(bars); pens = [Pen("down", 0, 56.0, 49.0, 4, 6, 4, 6, 0, 0)]
+        elif provenance == "out":
+            b = list(bars); pens = [Pen("down", 0, 60.0, 40.0, 1, 2, 1, 2, 0, 0)]
+        else:
+            b = list(bars); pens = [Pen("down", 0, 56.0, 50.0, 4, 6, 4, 6, 0, 0)]
+        a = _cr021_analysis(b, [seg0, seg1], [cand], pens=pens)
+        return _find_causal_signal_in_span(a, b[3].time, b[9].time, "buy", 50.0, "down") is cand
+    expect = {("bar","ok"): False, ("bar","unconf"): True, ("bar","late"): True,
+              ("pen","ok"): False, ("pen","unconf"): True, ("pen","late"): True,
+              ("out","ok"): True, ("out","unconf"): True, ("out","late"): True,
+              ("eq","ok"): True, ("eq","unconf"): True, ("eq","late"): True}
+    for prov in ("bar","pen","out","eq"):
+        for know in ("ok","unconf","late"):
+            assert up_case(prov, know) == expect[(prov,know)], ("up", prov, know)
+            assert down_case(prov, know) == expect[(prov,know)], ("down", prov, know)
+
+
+def test_cr037_production_path_nest001_real_analyzer_provenance():
+    # CR-036 §5: segments/pens/signals must come from the REAL analyzer
+    # (engine.analyze via analyze_multi path), not hand-built fixtures.
+    # Positive control: with an artificially lax parent extreme the real
+    # daily pan-divergence signal inside the real weekly span is found;
+    # negative control: with the real weekly segment extreme it is excluded.
+    from chanview.data import sample_bars
+    from chanview.sources import aggregate_bars
+    from chanview.engine import analyze
+    from chanview.multilevel import _find_causal_signal_in_span, _seg_span_times
+    daily = sample_bars(600)
+    weekly = aggregate_bars(daily, "weekly")
+    ad, aw = analyze(daily), analyze(weekly)  # production analyzer, real provenance
+    assert aw.segments and ad.segments and ad.signals
+    found = None
+    for seg in aw.segments:
+        st, et = _seg_span_times(aw.bars, seg)
+        if not st:
+            continue
+        extreme = seg.high if seg.direction == "up" else seg.low
+        side = "sell" if seg.direction == "up" else "buy"
+        lax = extreme * 10 if seg.direction == "up" else extreme / 10
+        cand = _find_causal_signal_in_span(ad, st, et, side, lax, seg.direction)
+        if cand is not None:
+            found = (seg, st, et, extreme, side, cand)
+            break
+    assert found is not None, "no real-analyzer candidate inside a real weekly span (fixture drift?)"
+    seg, st, et, extreme, side, cand = found
+    # provenance is genuinely production-generated
+    assert cand in ad.signals and cand.seg_index is not None and cand.seg_index < len(ad.segments)
+    cseg = ad.segments[cand.seg_index]
+    assert getattr(cseg, "confirmed", True)
+    assert st <= ad.bars[cand.chart_idx].time <= et
+    assert cseg.pen_start <= cseg.pen_end < len(ad.pens)
+    # negative control at the real parent extreme: excluded by pool/window
+    got = _find_causal_signal_in_span(ad, st, et, side, extreme, seg.direction)
+    assert got is None or got is not cand, (got, cand)

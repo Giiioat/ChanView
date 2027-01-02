@@ -221,7 +221,7 @@ class H(BaseHTTPRequestHandler):
                     from .backtest import run_generic
                     bars, src, _q = _bars_for(code, 5000, period=period)
                     out, _warm, _a = run_generic(code=code, period=period, start=start, cash0=cash0, bars=bars, slippage_bps=slip, limit_pct=limit_pct, weekly_pan_bottom_as_buy=weekly_pan, is_st=is_st, listing_trading_days=listing_trading_days)
-                summary = {k: out.get(k) for k in ("code","level","start","return","final_value","final_cash","open_shares","bench_buyhold_return","metrics","blocked_count","bars_total_warm","multilevel","multilevel_profile","execution_axis","backbone","level_sources","levels","weekly_pan_bottom_as_buy")}
+                summary = {k: out.get(k) for k in ("code","level","start","return","final_value","final_cash","open_shares","bench_buyhold_return","metrics","blocked_count","bars_total_warm","multilevel","multilevel_profile","execution_axis","backbone","level_sources","levels","weekly_pan_bottom_as_buy","profile")}
                 summary["trades"] = out.get("trades", [])
                 if not multilevel:
                     summary["source"] = src
