@@ -70,7 +70,7 @@ def load_adjusted_30m(raw30="data_cache/sz002466_30m_sinaraw.csv",
                        round(b.low*f,4), round(b.close*f,4), b.volume))
     return adj
 
-def compute_metrics(trades, equity_values, cash0=1_000_000.0, bars_held=None):
+def compute_metrics(trades, equity_values, cash0=1_000_000.0, bars_held=None, active_bars=None):
     """F2 + CR-039 PERF-001 metrics: drawdown, round-trip expectancy and
     distribution, exposure/holding stats when bar counts are supplied.
 
@@ -78,8 +78,14 @@ def compute_metrics(trades, equity_values, cash0=1_000_000.0, bars_held=None):
     executor is single-position). ``pnl`` is net of both legs' fees.
     ``expectancy``/``avg_pnl`` are None with zero closed trades -- a
     regression fixture with no round trip must not read as 0 expectancy.
-    ``bars_held`` (executor equity-bar count) enables exposure share;
-    per-trade holding bars use exec_bar deltas when present.
+    ``bars_held`` is the FULL execution-bar count (len of exec_bars);
+    its last index (``bars_held - 1``) anchors open-position exposure
+    in absolute exec_bar coordinates. ``active_bars`` (CR-044 PERF-004)
+    is the ACTIVE evaluation-window bar count (executor equity bars,
+    ``len(exec_bars) - start_i``) and is the exposure_share denominator;
+    when omitted it falls back to ``bars_held`` for direct callers.
+    ``exposure_share_full_history`` keeps the full-history ratio under
+    its own name. Per-trade holding bars use exec_bar deltas.
 
     PERF-002 exposure contract (CR-040): ``exposure_bars`` is TOTAL
     position exposure = closed round-trip holding bars + the still-open
@@ -120,6 +126,7 @@ def compute_metrics(trades, equity_values, cash0=1_000_000.0, bars_held=None):
         _open_exp = None
     else:
         _open_exp = 0
+    _denom = active_bars if active_bars is not None else bars_held
     _total_exp = (_closed_exp + _open_exp) if _open_exp is not None else None
     if _total_exp is None and entry is None and not hold_bars:
         _total_exp = None
@@ -139,7 +146,10 @@ def compute_metrics(trades, equity_values, cash0=1_000_000.0, bars_held=None):
             "closed_exposure_bars": sum(hold_bars) if hold_bars else 0,
             "open_exposure_bars": _open_exp,
             "exposure_bars": _total_exp,
-            "exposure_share": (_total_exp / bars_held) if (_total_exp is not None and bars_held) else None,
+            "exposure_share": (_total_exp / _denom) if (_total_exp is not None and _denom) else None,
+            "exposure_share_full_history": (_total_exp / bars_held) if (_total_exp is not None and bars_held) else None,
+            "active_bars": _denom,
+            "full_history_bars": bars_held,
             "equity_bars": bars_held}
 
 def limit_pct_for_code(code, is_st=False, listing_trading_days=None):
@@ -462,7 +472,7 @@ def causal_execute_events(bars, events, start="2026-01-01", cash0=1_000_000.0,
             elif shares==0 and buys: pending=(buys[0],"buy")
         equity.append((i, eb[i].time, cash + shares * eb[i].close))
     final_value=cash+shares*eb[-1].close
-    metrics = compute_metrics(trades, [v for _,_,v in equity], cash0, bars_held=len(eb))
+    metrics = compute_metrics(trades, [v for _,_,v in equity], cash0, bars_held=len(eb), active_bars=len(eb)-start_i)
     return {"trades":trades,"final_cash":cash,"shares":shares,"final_value":final_value,"return":final_value/cash0-1,"start_i":start_i,"start_time":eb[start_i].time,
             "equity_curve": equity, "metrics": metrics, "blocked": blocked, "blocked_count": len(blocked)}
 

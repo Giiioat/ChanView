@@ -1964,3 +1964,57 @@ def test_cr042_perf001_validation_harness_summary_and_cells(monkeypatch):
     assert out[0]["code"] == "600000" and out[0]["start"] == "2026-01-03"
     assert out[0]["closed_trades"] == 1 and out[0]["expectancy"] == -100.0
     assert out[0]["blocked_count"] == 1 and out[0]["num_trades"] == 2
+
+def test_cr044_perf004_exposure_share_active_window_denominator():
+    # CR-043 §5.3 PERF-004: exposure_share denominator must be ACTIVE
+    # equity bars, invariant to warmup length for same active window.
+    from chanview.backtest import compute_metrics, causal_execute_events
+    from chanview.models import Bar
+    def B(e): return {"side":"BUY","exec_bar":e,"qty":1000,"price":10,"fee":5}
+    m = compute_metrics([B(60)], [1000000], 1000000, bars_held=100, active_bars=50)
+    assert m["open_exposure_bars"] == 39 and m["exposure_bars"] == 39
+    assert m["exposure_share"] == 39/50 and m["exposure_share_full_history"] == 39/100
+    assert m["active_bars"] == 50 and m["full_history_bars"] == 100
+    m2 = compute_metrics([B(60)], [1000000], 1000000, bars_held=100)
+    assert m2["exposure_share"] == 39/100  # fallback for direct callers
+    # executor invariance: identical active window, different warmup lengths
+    def mkbars(n,start_off=0):
+        return [Bar(i, f"2026-01-{(i%28)+1:02d} {i//28:02d}:00", 10, 11, 9, 10.5, 1000) for i in range(n)]
+    # synthetic bars with unique times via index in volume-indep field: use time strings
+    def run_case(warm_n):
+        bars=[]
+        for i in range(warm_n+50):
+            bars.append(Bar(i, f"T{i:04d}", 10,11,9,10,1000))
+        ev=[{"kind":"buy1","cat":"buy","title":"b","chart_idx":0,"discovery_idx":warm_n+9}]
+        # discovery at active bar 9, execution next bar open; hold to end
+        r=causal_execute_events(bars, ev, start=bars[warm_n].time)
+        return r
+    r1=run_case(50); r2=run_case(200)
+    assert r1["metrics"]["exposure_share"] == r2["metrics"]["exposure_share"]
+    assert r1["metrics"]["exposure_bars"] == r2["metrics"]["exposure_bars"]
+    assert r1["metrics"]["active_bars"] == 50 and r2["metrics"]["active_bars"] == 50
+
+def test_cr044_perf003_overlapping_cells_deduped_pooling():
+    # CR-043 §5.2 PERF-003: common-tail trips counted once in headline pool.
+    import importlib.util as _ilu
+    import pathlib as _pl
+    spec = _ilu.spec_from_file_location("perf_validation", _pl.Path("tools/perf_validation.py"))
+    pv = _ilu.module_from_spec(spec); spec.loader.exec_module(pv)
+    B={"side":"BUY","time":"2026-01-10","exec_bar":10,"qty":1000,"price":10,"fee":5,"signal":"buy1","signal_bar":9,"confirm_bar":9}
+    S={"side":"SELL","time":"2026-01-20","exec_bar":20,"qty":1000,"price":11,"fee":20,"signal":"sell1","signal_bar":19,"confirm_bar":19}
+    trips=pv.round_trips_from_trades([B,S])
+    assert len(trips)==1 and trips[0]["pnl"]==975.0
+    c1={"code":"002466","period":"30m","closed_trades":1,"total_pnl":975.0,"round_trips":trips}
+    c2={"code":"002466","period":"30m","closed_trades":1,"total_pnl":975.0,"round_trips":trips}
+    s=pv.summarize([c1,c2])
+    assert s["total_closed_trades"]==1 and s["total_pnl"]==975.0 and s["pooled_expectancy"]==975.0
+    assert s["duplicates_removed"]==1 and s["window_observations"]["closed_trades"]==2
+    # distinct trip in second cell still counted
+    S2=dict(S); S2["time"]="2026-02-01"; S2["exec_bar"]=30
+    trips2=pv.round_trips_from_trades([B,S2])
+    c3={"code":"002466","period":"30m","closed_trades":1,"total_pnl":975.0,"round_trips":trips2}
+    s2=pv.summarize([c1,c3])
+    assert s2["total_closed_trades"]==2 and s2["duplicates_removed"]==0
+    # legacy stub dicts without round_trips keep fallback, flagged unavailable
+    s3=pv.summarize([{"closed_trades":2,"total_pnl":-200.0},{"closed_trades":1,"total_pnl":50.0}])
+    assert s3["unique_pooled_available"] is False and s3["total_closed_trades"]==3

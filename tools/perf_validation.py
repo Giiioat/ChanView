@@ -1,4 +1,4 @@
-"""PERF-001 multi-symbol / multi-window validation harness (CR-042, expanded CR-043).
+"""PERF-001 multi-symbol / multi-window validation harness (CR-042, expanded CR-043, corrected CR-044).
 
 Runs the production causal backtest (`run_generic`) over several
 code x period x start cells on TRACKED fixtures only, and summarises
@@ -51,6 +51,55 @@ QUICK_CELLS = [
 ]
 
 
+
+def round_trips_from_trades(trades):
+    """Pair BUY->SELL legs (single-position executor) into round trips
+    with per-trip pnl (net of fees, same formula as compute_metrics).
+
+    CR-044 PERF-003: each trip carries a stable identity key
+    [buy_time, buy_signal, buy_signal_bar, buy_confirm_bar,
+     sell_time, sell_signal, sell_signal_bar, sell_confirm_bar]
+    (times preferred; exec_bar fallback). The same trip executed in
+    overlapping windows on the same fixture bars has the same key.
+    """
+    trips = []; entry = None
+    for tr in trades or []:
+        if tr.get("side") == "BUY":
+            entry = tr
+        elif tr.get("side") == "SELL" and entry is not None:
+            pnl = (tr["qty"] * tr["price"] - tr.get("fee", 0)
+                   - entry["qty"] * entry["price"] - entry.get("fee", 0))
+            def _id(x, *ks):
+                for k in ks:
+                    if x.get(k) is not None:
+                        return x.get(k)
+                return None
+            key = [_id(entry, "time", "exec_bar"), entry.get("signal"),
+                   entry.get("signal_bar"), entry.get("confirm_bar"),
+                   _id(tr, "time", "exec_bar"), tr.get("signal"),
+                   tr.get("signal_bar"), tr.get("confirm_bar")]
+            trips.append({"key": key, "pnl": pnl})
+            entry = None
+    return trips
+
+
+def dedupe_round_trips(cells):
+    """Unique round trips across cells by (code, period, key).
+
+    Returns (unique_trips, duplicates_removed). Assumes cells come from
+    one slippage regime; per-cell window observations remain in the
+    cell dicts themselves.
+    """
+    seen = {}; total = 0
+    for c in cells:
+        for trip in c.get("round_trips") or []:
+            total += 1
+            k = (c.get("code"), c.get("period"), tuple(trip.get("key") or ()))
+            if k not in seen:
+                seen[k] = trip
+    uniq = list(seen.values())
+    return uniq, total - len(uniq)
+
 def run_cell(code, period, bars, start_time, slippage_bps=0.0):
     """One validation cell: production run_generic -> compact summary."""
     from chanview.backtest import run_generic
@@ -69,17 +118,37 @@ def run_cell(code, period, bars, start_time, slippage_bps=0.0):
             "blocked_count": out.get("blocked_count", 0)}
     for k in keys:
         cell[k] = m.get(k)
+    cell["round_trips"] = round_trips_from_trades(out.get("trades", []))
     return cell
 
 
 def summarize(cells):
-    """Pooled totals. Expectancy is pooled total_pnl / closed trades,
-    None when closed==0 (never a fake 0)."""
-    closed = sum(c["closed_trades"] or 0 for c in cells)
-    pnl = sum(c["total_pnl"] or 0.0 for c in cells)
+    """Pooled totals (CR-044 PERF-003).
+
+    Headline totals are UNIQUE round trips deduplicated by stable
+    trade identity across overlapping cells. Per-cell sums are kept
+    separately as ``window_observations`` and must not be read as
+    unique trades. When cells carry no ``round_trips`` (legacy stub
+    dicts), falls back to per-cell sums with
+    ``unique_pooled_available=False``. Expectancy is None at zero
+    closed trades (never a fake 0).
+    """
+    obs_closed = sum(c["closed_trades"] or 0 for c in cells)
+    obs_pnl = sum(c["total_pnl"] or 0.0 for c in cells)
+    uniq, dups = dedupe_round_trips(cells)
+    has_trips = any("round_trips" in c for c in cells)
+    if has_trips:
+        closed = len(uniq); pnl = sum(t["pnl"] for t in uniq)
+    else:
+        closed = obs_closed; pnl = obs_pnl
     return {"cells": len(cells), "total_closed_trades": closed,
             "total_pnl": pnl,
             "pooled_expectancy": (pnl / closed) if closed else None,
+            "unique_pooled_available": bool(has_trips),
+            "duplicates_removed": dups if has_trips else 0,
+            "window_observations": {
+                "closed_trades": obs_closed, "total_pnl": obs_pnl,
+                "expectancy": (obs_pnl / obs_closed) if obs_closed else None},
             "cells_with_trades": sum(1 for c in cells if c["closed_trades"]),
             "verdict": ("evidence collected" if closed >= 10 else
                         "insufficient closed round trips -- strategy "
