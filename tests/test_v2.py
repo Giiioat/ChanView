@@ -1846,3 +1846,118 @@ def test_cr041_nest_production_straddling_penonly_case():
         if plo <= pen.start_chart_idx <= phi: pen_vals.append(pen.start_price)
         if plo <= pen.end_chart_idx <= phi: pen_vals.append(pen.end_price)
     assert min(pen_vals) == 24.86 and seg.pen_start <= 28 <= seg.pen_end
+
+def _mirror_bars(rows, K=100.0):
+    # CR-042 NEST-001 upward mirror: price reflection p' = K-p of REAL
+    # tracked bars, run through production analyze()/aggregate_bars().
+    # Downward parent low 27.2 maps to upward parent high 72.8 (=100-27.2);
+    # this is a genuine production-path case, not a hand-built Analysis.
+    from chanview.models import Bar
+    return [Bar(b.index, b.time, round(K - b.open, 2), round(K - b.low, 2),
+                round(K - b.high, 2), round(K - b.close, 2), b.volume) for b in rows]
+
+def test_cr042_nest_production_upward_mirror_inside_case():
+    # CR-040 §4.3 remaining item: upward production mirror of CR-040 case.
+    import copy as _copy
+    import pathlib as _pl
+    from chanview.data import load_csv
+    from chanview.sources import aggregate_bars
+    from chanview.engine import analyze
+    from chanview.multilevel import _find_causal_signal_in_span, _seg_span_times, _time_of
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv"); assert p.exists()
+    mb = _mirror_bars(load_csv(str(p))[500:2500])
+    bd = aggregate_bars(mb, "daily")
+    ac, af_full = analyze(bd), analyze(mb)
+    parent = next(s for s in ac.segments if s.direction == "up" and _seg_span_times(ac.bars, s) == ("2024-11-13", "2025-04-18"))
+    st, et = _seg_span_times(ac.bars, parent)
+    assert parent.high == 72.8 and parent.low == 55.42
+    def _in(s):
+        tt = _time_of(af_full.bars, s.chart_idx)
+        return tt is not None and st <= tt <= et
+    cands = [s for s in af_full.signals if s.side == "sell" and ("divergence" in s.kind or s.kind in ("buy1", "sell1")) and _in(s)]
+    assert cands and max(s.price for s in cands) == 66.23 <= parent.high
+    af = _copy.copy(af_full); af.centers = []; af.higher_centers = []
+    cand = _find_causal_signal_in_span(af, st, et, "sell", parent.high * 10, "up")
+    assert cand is not None and cand.kind == "pan_divergence_top" and cand.price == 66.23
+    assert _time_of(af.bars, cand.chart_idx) == "2025-04-01 15:00:00"
+    assert _time_of(af.bars, cand.confirm_idx) == "2025-04-07 10:30:00"
+    assert _find_causal_signal_in_span(af, st, et, "sell", parent.high, "up") is None
+    assert _find_causal_signal_in_span(af, st, et, "sell", 75.56, "up") is cand
+    seg = af.segments[0]
+    assert seg.direction == "down"
+    assert _time_of(af.bars, seg.start_chart_idx) == "2024-12-09 13:30:00"
+    assert _time_of(af.bars, seg.confirm_idx) <= _time_of(af.bars, cand.confirm_idx)
+    pidx = [k for k, b in enumerate(af.bars) if st <= b.time <= et]; plo, phi = pidx[0], pidx[-1]
+    lk = max(seg.start_chart_idx, plo); hk = min(seg.end_chart_idx, phi)
+    assert max(af.bars[k].high for k in range(lk, hk + 1)) == 65.39
+    pen_vals = []
+    for pen in af.pens[seg.pen_start:seg.pen_end + 1]:
+        if plo <= pen.start_chart_idx <= phi: pen_vals.append(pen.start_price)
+        if plo <= pen.end_chart_idx <= phi: pen_vals.append(pen.end_price)
+    assert max(pen_vals) == 75.56
+
+def test_cr042_nest_production_upward_mirror_straddling_penonly_case():
+    # Upward mirror of CR-041 straddling pen-only case (slice [250:2250]).
+    import copy as _copy
+    import pathlib as _pl
+    from chanview.data import load_csv
+    from chanview.sources import aggregate_bars
+    from chanview.engine import analyze
+    from chanview.multilevel import _find_causal_signal_in_span, _seg_span_times, _time_of
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv"); assert p.exists()
+    mb = _mirror_bars(load_csv(str(p))[250:2250])
+    bd = aggregate_bars(mb, "daily")
+    ac, af_full = analyze(bd), analyze(mb)
+    parent = next(s for s in ac.segments if s.direction == "up" and _seg_span_times(ac.bars, s) == ("2024-11-13", "2025-04-18"))
+    st, et = _seg_span_times(ac.bars, parent)
+    assert parent.high == 72.8 and parent.low == 55.42
+    af = _copy.copy(af_full); af.centers = []; af.higher_centers = []
+    cand = _find_causal_signal_in_span(af, st, et, "sell", parent.high * 10, "up")
+    assert cand is not None and cand.kind == "pan_divergence_top" and cand.price == 68.5
+    assert _time_of(af.bars, cand.confirm_idx) == "2025-03-10 14:00:00"
+    assert _find_causal_signal_in_span(af, st, et, "sell", parent.high, "up") is None
+    assert _find_causal_signal_in_span(af, st, et, "sell", 75.14, "up") is cand
+    seg = af.segments[7]
+    assert _time_of(af.bars, seg.start_chart_idx) == "2024-11-11 15:00:00" < st
+    assert _time_of(af.bars, seg.confirm_idx) <= _time_of(af.bars, cand.confirm_idx)
+    pidx = [k for k, b in enumerate(af.bars) if st <= b.time <= et]; plo, phi = pidx[0], pidx[-1]
+    lk = max(seg.start_chart_idx, plo); hk = min(seg.end_chart_idx, phi)
+    assert max(af.bars[k].high for k in range(lk, hk + 1)) == 63.47
+    pen_vals = []
+    for pen in af.pens[seg.pen_start:seg.pen_end + 1]:
+        if plo <= pen.start_chart_idx <= phi: pen_vals.append(pen.start_price)
+        if plo <= pen.end_chart_idx <= phi: pen_vals.append(pen.end_price)
+    assert max(pen_vals) == 75.14 and seg.pen_start <= 28 <= seg.pen_end
+
+def test_cr042_perf001_validation_harness_summary_and_cells(monkeypatch):
+    # CR-039 §6 PERF-001: harness must report pooled/per-cell metrics and
+    # never fabricate expectancy on zero closed trades.
+    import importlib.util as _ilu
+    import pathlib as _pl
+    spec = _ilu.spec_from_file_location("perf_validation", _pl.Path("tools/perf_validation.py"))
+    pv = _ilu.module_from_spec(spec); spec.loader.exec_module(pv)
+    assert pv.summarize([])["pooled_expectancy"] is None
+    cells = pv.summarize([{"closed_trades": 0, "total_pnl": 0.0}])
+    assert cells["pooled_expectancy"] is None and "NOT established" in cells["verdict"]
+    cells = pv.summarize([{"closed_trades": 2, "total_pnl": -200.0}, {"closed_trades": 1, "total_pnl": 50.0}])
+    assert cells["total_closed_trades"] == 3 and cells["pooled_expectancy"] == -50.0
+    # tracked second-symbol fixtures must stay tracked
+    for f in ("sh600000_qfq.csv", "sh600000_30m_qfq.csv"):
+        assert (_pl.Path("tests/reviews/assets/data") / f).exists(), f
+    # run_cells plumbing with stubbed production runner (no slow backtest here;
+    # real cells are exercised by running the tool itself, CR-042 §2)
+    import chanview.backtest as _bt
+    from chanview.models import Bar as _Bar
+    fake_bars = [_Bar(i, f"2026-01-{i+1:02d}", 10, 11, 9, 10) for i in range(5)]
+    def fake_run_generic(code=None, period=None, bars=None, start=None, slippage_bps=0.0, **kw):
+        m = {"closed_trades": 1, "wins": 0, "losses": 1, "win_rate": 0.0,
+             "expectancy": -100.0, "total_pnl": -100.0, "profit_factor": 0.0,
+             "max_drawdown": 0.1, "avg_holding_bars": 3.0, "exposure_bars": 3,
+             "exposure_share": 0.6, "open_position": False}
+        return ({"trades": [{}, {}], "return": -0.01, "bench_buyhold_return": 0.02,
+                 "blocked_count": 1, "metrics": m}, bars, None)
+    monkeypatch.setattr(_bt, "run_generic", fake_run_generic)
+    out = pv.run_cells([("600000", "daily", "sh600000_qfq.csv", 2)], loader=lambda path: fake_bars)
+    assert out[0]["code"] == "600000" and out[0]["start"] == "2026-01-03"
+    assert out[0]["closed_trades"] == 1 and out[0]["expectancy"] == -100.0
+    assert out[0]["blocked_count"] == 1 and out[0]["num_trades"] == 2
