@@ -38,9 +38,15 @@ def _level_bars(code, period, base_bars):
         pass
     return None, "unavailable"
 
-def scan_codes(codes, period="daily", count=640):
+def scan_codes(codes, period="daily", count=640, fresh_bars=3):
     """G2 scanner (cache-first, no look-ahead): per-code level posture and
-    latest signal alert. Never trades; alerts are informational."""
+    latest signal alert. Never trades; alerts are informational.
+
+    CR-038: an alert is raised only when the latest signal was confirmed
+    within ``fresh_bars`` bars of the series end (confirm_idx age), so a
+    months-old signal does not re-alert on every scan. The underlying
+    signal kind is always reported as ``alert_if_fresh`` and the age as
+    ``signal_age_bars`` for callers that want the unfiltered view."""
     from .multilevel import level_posture
     rows = []
     for code in codes:
@@ -55,16 +61,22 @@ def scan_codes(codes, period="daily", count=640):
             a = analyze(bars)
             post = level_posture(a)
             last = post.get("last_signal") or {}
-            alert = None
+            alert_if_fresh = None
             if last.get("kind") in ("buy1", "buy2", "buy3", "divergence_bottom"):
-                alert = "buy_signal"
+                alert_if_fresh = "buy_signal"
             elif last.get("kind") in ("sell1", "sell2", "sell3", "divergence_top"):
-                alert = "sell_signal"
+                alert_if_fresh = "sell_signal"
             elif last.get("kind") in ("pan_divergence_bottom", "pan_divergence_top"):
-                alert = "pan_divergence_wait"
+                alert_if_fresh = "pan_divergence_wait"
+            age = last.get("bars_since_confirm")
+            if age is None and a.signals:
+                age = len(bars) - 1 - a.signals[-1].confirm_idx
+            fresh = age is not None and 0 <= age <= max(0, int(fresh_bars))
+            alert = alert_if_fresh if fresh else None
             rows.append({"code": code, "period": period, "source": src, "bars": len(bars),
                          "counts": {"pens": len(a.pens), "segments": len(a.segments), "centers": len(a.centers), "signals": len(a.signals)},
-                         "posture": post, "alert": alert,
+                         "posture": post, "alert": alert, "alert_if_fresh": alert_if_fresh,
+                         "signal_fresh": fresh, "signal_age_bars": age,
                          "last_time": bars[-1].time if bars else None})
         except Exception as e:
             rows.append({"code": code, "period": period, "error": str(e)})
@@ -192,8 +204,9 @@ class H(BaseHTTPRequestHandler):
                 codes = (q.get("codes") or ["002466"])[0].split(",")
                 period = (q.get("period") or ["daily"])[0]
                 count = int((q.get("count") or ["640"])[0])
-                rows = scan_codes(codes, period=period, count=count)
-                return self._send(200, json.dumps({"codes": codes, "period": period, "rows": rows}, ensure_ascii=False))
+                fresh_bars = int((q.get("fresh_bars") or ["3"])[0])
+                rows = scan_codes(codes, period=period, count=count, fresh_bars=fresh_bars)
+                return self._send(200, json.dumps({"codes": codes, "period": period, "fresh_bars": fresh_bars, "rows": rows}, ensure_ascii=False))
             if u.path == "/api/backtest":
                 code = (q.get("code") or ["002466"])[0]
                 period = (q.get("period") or ["30m"])[0]

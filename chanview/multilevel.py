@@ -471,7 +471,11 @@ def level_posture(analysis):
         "last_segment": ({"direction": last_seg.direction, "confirmed": last_seg.confirmed,
                           "start_time": _time_of(analysis.bars, last_seg.start_chart_idx),
                           "end_time": _time_of(analysis.bars, last_seg.end_chart_idx)} if last_seg else None),
-        "last_signal": ({"kind": last_signal.kind, "side": last_signal.side, "price": last_signal.price} if last_signal else None),
+        "last_signal": ({"kind": last_signal.kind, "side": last_signal.side, "price": last_signal.price,
+                         "chart_idx": last_signal.chart_idx, "confirm_idx": last_signal.confirm_idx,
+                         "chart_time": _time_of(analysis.bars, last_signal.chart_idx),
+                         "confirm_time": _time_of(analysis.bars, last_signal.confirm_idx),
+                         "bars_since_confirm": (len(analysis.bars) - 1 - last_signal.confirm_idx) if analysis.bars else None} if last_signal else None),
         "last_trend": last_trend,
     }
 

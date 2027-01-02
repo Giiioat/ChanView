@@ -1599,3 +1599,72 @@ def test_cr037_production_path_nest001_real_analyzer_provenance():
     # negative control at the real parent extreme: excluded by pool/window
     got = _find_causal_signal_in_span(ad, st, et, side, extreme, seg.direction)
     assert got is None or got is not cand, (got, cand)
+
+# ---------------- CR-038: scan freshness + tracked-fixture multilevel baseline ----------------
+
+def test_cr038_scan_alert_freshness_window():
+    # CR-038: scan must not re-alert a stale signal on every run. Alert only
+    # when latest signal confirmed within fresh_bars of series end; kind/age
+    # always exposed via alert_if_fresh/signal_age_bars.
+    import pathlib as _pl
+    import chanview.server as _srv
+    from chanview.data import sample_bars
+    from chanview.engine import analyze as _an
+    bars = sample_bars(600)
+    a = _an(bars)
+    assert a.signals, "fixture drift: sample600 expected signals"
+    last = a.signals[-1]
+    age = len(bars) - 1 - last.confirm_idx
+    orig = _srv._bars_for
+    _srv._bars_for = lambda code, count, use_cache_only=False, period="daily": (list(bars), "pinned", {})
+    try:
+        stale = _srv.scan_codes(["002466"], period="daily", count=640, fresh_bars=0)[0]
+        fresh = _srv.scan_codes(["002466"], period="daily", count=640, fresh_bars=max(age, 0))[0]
+    finally:
+        _srv._bars_for = orig
+    assert stale["signal_age_bars"] == age and fresh["signal_age_bars"] == age
+    assert stale["posture"]["last_signal"]["bars_since_confirm"] == age
+    assert stale["posture"]["last_signal"]["confirm_time"] is not None
+    if last.kind in ("buy1", "buy2", "buy3", "divergence_bottom"):
+        exp = "buy_signal"
+    elif last.kind in ("sell1", "sell2", "sell3", "divergence_top"):
+        exp = "sell_signal"
+    elif last.kind in ("pan_divergence_bottom", "pan_divergence_top"):
+        exp = "pan_divergence_wait"
+    else:
+        exp = None
+    assert stale["alert_if_fresh"] == exp
+    assert fresh["alert"] == exp and fresh["signal_fresh"] is True
+    if age > 0:
+        assert stale["alert"] is None and stale["signal_fresh"] is False
+
+def test_cr038_tracked_fixture_multilevel_backtest_baseline():
+    # CR-038 / final-goal: real tracked 30m fixture (5000 bars) end-to-end
+    # multilevel backtest baseline. Slice pinned deterministically; exact
+    # fill-level freeze so any discovery/execution drift fails loudly.
+    import pathlib as _pl
+    from chanview.data import load_csv
+    from chanview.sources import aggregate_bars
+    from chanview.backtest import multilevel_backtest
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv")
+    assert p.exists()
+    b30all = load_csv(str(p))
+    b30 = b30all[-3500:]
+    bd = aggregate_bars(b30, "daily"); bw = aggregate_bars(bd, "weekly")
+    start = b30[int(len(b30) * 0.4)].time[:10]
+    assert start == "2025-12-01", start
+    out, warm, _a = multilevel_backtest(
+        code="002466", start=start, cash0=1_000_000,
+        bars_by_level={"30m": b30, "daily": bd, "weekly": bw},
+        exec_bars=b30, profile="standard")
+    assert out["execution_axis"] == "30m" and out["backbone"] == "30m"
+    assert out["bars_total_warm"] == 3500
+    assert abs(out["return"] - (-0.5022878445)) < 1e-9, out["return"]
+    assert out["open_shares"] == 16200 and out["blocked_count"] == 0
+    trades = out["trades"]
+    assert [(t["side"], t["signal"], t["time"], t["price"], t["qty"]) for t in trades] == [
+        ("BUY", "buy3", "2026-06-24 10:30:00", 61.69, 16200)], trades
+    assert len(out.get("causal_events", [])) == 10
+    # no-lookahead invariant on every causal event
+    for ev in out["causal_events"]:
+        assert ev["discovery_time"] >= ev["chart_time"]
