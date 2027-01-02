@@ -1773,8 +1773,76 @@ def test_cr040_perf001_metrics_expectancy_exposure():
     assert m["closed_trades"] == 1 and m["wins"] == 1 and m["losses"] == 0 and m["win_rate"] == 1.0
     assert m["expectancy"] == 1975.0 and m["total_pnl"] == 1975.0
     assert m["gross_profit"] == 1975.0 and m["gross_loss"] == 0.0 and m["profit_factor"] is None
-    assert m["avg_holding_bars"] == 10.0 and m["exposure_bars"] == 10 and m["exposure_share"] == 0.1
+    assert m["avg_holding_bars"] == 10.0 and m["closed_exposure_bars"] == 10
+    # CR-041 PERF-002: total exposure includes open leg entry@20 -> final idx 99 = 79
+    assert m["open_exposure_bars"] == 79 and m["exposure_bars"] == 89 and m["exposure_share"] == 0.89
     assert m["buys"] == 2 and m["sells"] == 1 and m["open_position"] is True
     m0 = compute_metrics(trades[2:], [1000000], 1000000)
     assert m0["closed_trades"] == 0 and m0["expectancy"] is None and m0["win_rate"] is None
     assert m0["open_position"] is True and m0["best_pnl"] is None
+
+
+def test_cr041_perf002_open_position_exposure_contract():
+    # CR-040 §5.2 PERF-002: total exposure must include open holdings;
+    # avg_holding_bars stays closed-only. Unknown end bar -> total None.
+    from chanview.backtest import compute_metrics
+    def B(e): return {"side":"BUY","exec_bar":e,"qty":1000,"price":10,"fee":5}
+    def S(e): return {"side":"SELL","exec_bar":e,"qty":1000,"price":12,"fee":20}
+    m = compute_metrics([B(20)], [1000000], 1000000, bars_held=100)
+    assert m["exposure_bars"] == 79 and m["open_exposure_bars"] == 79 and m["closed_exposure_bars"] == 0
+    assert m["exposure_share"] == 0.79 and m["closed_trades"] == 0 and m["expectancy"] is None
+    assert m["avg_holding_bars"] is None and m["open_position"] is True
+    m = compute_metrics([B(1), S(11), B(20)], [1000000], 1000000, bars_held=100)
+    assert m["closed_exposure_bars"] == 10 and m["open_exposure_bars"] == 79 and m["exposure_bars"] == 89
+    assert m["avg_holding_bars"] == 10.0
+    m = compute_metrics([B(0)], [1000000], 1000000, bars_held=10)
+    assert m["exposure_bars"] == 9 and m["closed_trades"] == 0
+    m = compute_metrics([B(1), S(11), B(20)], [1000000], 1000000)
+    assert m["exposure_bars"] is None and m["open_exposure_bars"] is None
+    assert m["closed_exposure_bars"] == 10 and m["exposure_share"] is None
+    m = compute_metrics([B(1), S(11)], [1000000], 1000000, bars_held=100)
+    assert m["exposure_bars"] == 10 and m["exposure_share"] == 0.1 and m["open_exposure_bars"] == 0
+
+def test_cr041_nest_production_straddling_penonly_case():
+    # CR-040 §4 remaining: production straddling segment whose in-span break
+    # comes ONLY from an in-span pen endpoint (bars alone do not break).
+    # Tracked fixture slice b30all[250:2250], daily parent down 27.2.
+    import copy as _copy
+    import pathlib as _pl
+    from chanview.data import load_csv
+    from chanview.sources import aggregate_bars
+    from chanview.engine import analyze
+    from chanview.multilevel import _find_causal_signal_in_span, _seg_span_times, _time_of
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv"); assert p.exists()
+    b30 = load_csv(str(p))[250:2250]
+    bd = aggregate_bars(b30, "daily")
+    ac, af_full = analyze(bd), analyze(b30)
+    parent = next(s for s in ac.segments if s.direction == "down" and _seg_span_times(ac.bars, s) == ("2024-11-13", "2025-04-18"))
+    st, et = _seg_span_times(ac.bars, parent)
+    assert parent.low == 27.2 and parent.high == 44.58
+    # pool precondition at real extreme (min buy candidate >= 27.2)
+    def _in(s):
+        tt = _time_of(af_full.bars, s.chart_idx)
+        return tt is not None and st <= tt <= et
+    cands = [s for s in af_full.signals if s.side == "buy" and ("divergence" in s.kind or s.kind in ("buy1", "sell1")) and _in(s)]
+    assert cands and min(s.price for s in cands) == 31.5 >= parent.low
+    af = _copy.copy(af_full); af.centers = []; af.higher_centers = []
+    cand = _find_causal_signal_in_span(af, st, et, "buy", parent.low / 10, "down")
+    assert cand is not None and cand.kind == "pan_divergence_bottom" and cand.price == 31.5
+    assert _time_of(af.bars, cand.confirm_idx) == "2025-03-10 14:00:00"
+    assert _find_causal_signal_in_span(af, st, et, "buy", parent.low, "down") is None
+    assert _find_causal_signal_in_span(af, st, et, "buy", 24.86, "down") is cand
+    # breaker provenance: straddling seg idx7, starts before span, in-span
+    # BAR low 36.53 (no break) but in-span pen endpoint 24.86 (< 27.2)
+    seg = af.segments[7]
+    assert _time_of(af.bars, seg.start_chart_idx) == "2024-11-11 15:00:00" < st
+    assert _time_of(af.bars, seg.end_chart_idx) == "2024-12-09 14:30:00"
+    assert _time_of(af.bars, seg.confirm_idx) <= _time_of(af.bars, cand.confirm_idx)
+    pidx = [k for k, b in enumerate(af.bars) if st <= b.time <= et]; plo, phi = pidx[0], pidx[-1]
+    lk = max(seg.start_chart_idx, plo); hk = min(seg.end_chart_idx, phi)
+    assert min(af.bars[k].low for k in range(lk, hk + 1)) == 36.53
+    pen_vals = []
+    for pen in af.pens[seg.pen_start:seg.pen_end + 1]:
+        if plo <= pen.start_chart_idx <= phi: pen_vals.append(pen.start_price)
+        if plo <= pen.end_chart_idx <= phi: pen_vals.append(pen.end_price)
+    assert min(pen_vals) == 24.86 and seg.pen_start <= 28 <= seg.pen_end

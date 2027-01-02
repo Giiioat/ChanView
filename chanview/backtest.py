@@ -80,6 +80,17 @@ def compute_metrics(trades, equity_values, cash0=1_000_000.0, bars_held=None):
     regression fixture with no round trip must not read as 0 expectancy.
     ``bars_held`` (executor equity-bar count) enables exposure share;
     per-trade holding bars use exec_bar deltas when present.
+
+    PERF-002 exposure contract (CR-040): ``exposure_bars`` is TOTAL
+    position exposure = closed round-trip holding bars + the still-open
+    final position held from its entry exec_bar to the last execution
+    bar (index ``bars_held - 1``). ``avg_holding_bars`` remains
+    closed-round-trip-only by definition. ``closed_exposure_bars`` /
+    ``open_exposure_bars`` break the total down; open exposure is None
+    (and total exposure None) when the final bar index is unknown
+    (``bars_held`` not supplied) or exec_bar is missing, so an
+    unmeasurable open interval is never silently counted as zero.
+    Holding convention: ``exit_exec_bar - entry_exec_bar`` bars.
     """
     peak = cash0; max_dd = 0.0
     for v in equity_values:
@@ -102,6 +113,16 @@ def compute_metrics(trades, equity_values, cash0=1_000_000.0, bars_held=None):
                 hold_bars.append(max(0, tr["exec_bar"] - entry["exec_bar"]))
             entry = None
     closed = len(pnls); wins = sum(1 for x in pnls if x > 0)
+    _closed_exp = sum(hold_bars) if hold_bars else 0
+    if entry is not None and "exec_bar" in entry and bars_held:
+        _open_exp = max(0, (bars_held - 1) - entry["exec_bar"])
+    elif entry is not None:
+        _open_exp = None
+    else:
+        _open_exp = 0
+    _total_exp = (_closed_exp + _open_exp) if _open_exp is not None else None
+    if _total_exp is None and entry is None and not hold_bars:
+        _total_exp = None
     return {"max_drawdown": max_dd, "closed_trades": closed, "wins": wins,
             "losses": closed - wins,
             "win_rate": (wins / closed) if closed else None,
@@ -115,8 +136,10 @@ def compute_metrics(trades, equity_values, cash0=1_000_000.0, bars_held=None):
             "best_pnl": max(pnls) if pnls else None,
             "worst_pnl": min(pnls) if pnls else None,
             "avg_holding_bars": (sum(hold_bars) / len(hold_bars)) if hold_bars else None,
-            "exposure_bars": sum(hold_bars) if hold_bars else None,
-            "exposure_share": (sum(hold_bars) / bars_held) if (hold_bars and bars_held) else None,
+            "closed_exposure_bars": sum(hold_bars) if hold_bars else 0,
+            "open_exposure_bars": _open_exp,
+            "exposure_bars": _total_exp,
+            "exposure_share": (_total_exp / bars_held) if (_total_exp is not None and bars_held) else None,
             "equity_bars": bars_held}
 
 def limit_pct_for_code(code, is_st=False, listing_trading_days=None):
