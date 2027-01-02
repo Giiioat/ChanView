@@ -1,4 +1,4 @@
-"""PERF-001 multi-symbol / multi-window validation harness (CR-042).
+"""PERF-001 multi-symbol / multi-window validation harness (CR-042, expanded CR-043).
 
 Runs the production causal backtest (`run_generic`) over several
 code x period x start cells on TRACKED fixtures only, and summarises
@@ -34,6 +34,16 @@ DEFAULT_CELLS = [
     ("600000", "30m", "sh600000_30m_qfq.csv", 4000),
     ("002466", "daily", "sz002466_qfq.csv", 200),
     ("600000", "daily", "sh600000_qfq.csv", 200),
+    # CR-043: additional tracked symbols across boards (tencent qfq daily,
+    # fetched 2027-01-02; see CR-043-response.md provenance).
+    ("300750", "daily", "sz300750_qfq.csv", 200),
+    ("300750", "daily", "sz300750_qfq.csv", 450),
+    ("688981", "daily", "sh688981_qfq.csv", 200),
+    ("000001", "daily", "sz000001_qfq.csv", 200),
+    ("000001", "30m", "sz000001_30m_sinaraw.csv", 3000),
+    ("600519", "daily", "sh600519_qfq.csv", 200),
+    ("601398", "daily", "sh601398_qfq.csv", 200),
+    ("002594", "daily", "sz002594_qfq.csv", 200),
 ]
 QUICK_CELLS = [
     ("002466", "30m", "sz002466_30m_sinaraw.csv", 3000),

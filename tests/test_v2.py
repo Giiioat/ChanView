@@ -1942,7 +1942,10 @@ def test_cr042_perf001_validation_harness_summary_and_cells(monkeypatch):
     cells = pv.summarize([{"closed_trades": 2, "total_pnl": -200.0}, {"closed_trades": 1, "total_pnl": 50.0}])
     assert cells["total_closed_trades"] == 3 and cells["pooled_expectancy"] == -50.0
     # tracked second-symbol fixtures must stay tracked
-    for f in ("sh600000_qfq.csv", "sh600000_30m_qfq.csv"):
+    for f in ("sh600000_qfq.csv", "sh600000_30m_qfq.csv",
+              "sz300750_qfq.csv", "sh688981_qfq.csv", "sz000001_qfq.csv",
+              "sz000001_30m_sinaraw.csv", "sh600519_qfq.csv",
+              "sh601398_qfq.csv", "sz002594_qfq.csv"):
         assert (_pl.Path("tests/reviews/assets/data") / f).exists(), f
     # run_cells plumbing with stubbed production runner (no slow backtest here;
     # real cells are exercised by running the tool itself, CR-042 §2)
