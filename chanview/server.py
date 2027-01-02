@@ -206,17 +206,21 @@ class H(BaseHTTPRequestHandler):
                 multilevel = (q.get("multilevel") or ["0"])[0] in ("1", "true", "True")
                 profile = (q.get("profile") or ["standard"])[0]
                 weekly_pan = (q.get("weekly_pan_bottom_as_buy") or ["0"])[0] in ("1", "true", "True")
+                _is_st_raw = (q.get("is_st") or ["0"])[0]
+                is_st = _is_st_raw in ("1", "true", "True")
+                _ltd_raw = (q.get("listing_trading_days") or [None])[0]
+                listing_trading_days = int(_ltd_raw) if _ltd_raw not in (None, "") else None
                 if multilevel:
                     from .backtest import multilevel_backtest
                     out, _warm, _a = multilevel_backtest(
                         code=code, start=start, cash0=cash0,
                         slippage_bps=slip, limit_pct=limit_pct, profile=profile,
-                        weekly_pan_bottom_as_buy=weekly_pan)
+                        weekly_pan_bottom_as_buy=weekly_pan, is_st=is_st, listing_trading_days=listing_trading_days)
                     src = out.get("level_sources", {})
                 else:
                     from .backtest import run_generic
                     bars, src, _q = _bars_for(code, 5000, period=period)
-                    out, _warm, _a = run_generic(code=code, period=period, start=start, cash0=cash0, bars=bars, slippage_bps=slip, limit_pct=limit_pct, weekly_pan_bottom_as_buy=weekly_pan)
+                    out, _warm, _a = run_generic(code=code, period=period, start=start, cash0=cash0, bars=bars, slippage_bps=slip, limit_pct=limit_pct, weekly_pan_bottom_as_buy=weekly_pan, is_st=is_st, listing_trading_days=listing_trading_days)
                 summary = {k: out.get(k) for k in ("code","level","start","return","final_value","final_cash","open_shares","bench_buyhold_return","metrics","blocked_count","bars_total_warm","multilevel","multilevel_profile","execution_axis","backbone","level_sources","levels","weekly_pan_bottom_as_buy")}
                 summary["trades"] = out.get("trades", [])
                 if not multilevel:

@@ -38,7 +38,7 @@ def main(argv=None):
     pe=sub.add_parser("sample"); pe.add_argument("--n",type=int,default=240); pe.add_argument("--json",action="store_true")
     ps=sub.add_parser("serve"); ps.add_argument("--host",default="127.0.0.1"); ps.add_argument("--port",type=int,default=8765)
     pscan=sub.add_parser("scan"); pscan.add_argument("codes"); pscan.add_argument("--period",default="daily"); pscan.add_argument("--count",type=int,default=640)
-    pbt=sub.add_parser("backtest"); pbt.add_argument("code",nargs="?",default="002466"); pbt.add_argument("--period",default="30m"); pbt.add_argument("--start",default="2026-01-01"); pbt.add_argument("--cash0",type=float,default=1000000); pbt.add_argument("--slippage-bps",type=float,default=0); pbt.add_argument("--limit-pct",default=None,help="float, none, or auto (board table: main10/ST5/ChiNext-STAR20/BJ30)"); pbt.add_argument("--out",default="results/backtest_generic.json"); pbt.add_argument("--multilevel",action="store_true"); pbt.add_argument("--profile",default="standard",choices=["standard","formal_only","other"]); pbt.add_argument("--weekly-pan-bottom-as-buy",action="store_true")
+    pbt=sub.add_parser("backtest"); pbt.add_argument("code",nargs="?",default="002466"); pbt.add_argument("--period",default="30m"); pbt.add_argument("--start",default="2026-01-01"); pbt.add_argument("--cash0",type=float,default=1000000); pbt.add_argument("--slippage-bps",type=float,default=0); pbt.add_argument("--limit-pct",default=None,help="float, none, or auto (board table: main10/ST5/ChiNext-STAR20/BJ30)"); pbt.add_argument("--out",default="results/backtest_generic.json"); pbt.add_argument("--multilevel",action="store_true"); pbt.add_argument("--profile",default="standard",choices=["standard","formal_only","other"]); pbt.add_argument("--weekly-pan-bottom-as-buy",action="store_true"); pbt.add_argument("--is-st",action="store_true"); pbt.add_argument("--listing-trading-days",type=int,default=None)
     args=ap.parse_args(argv)
     if args.cmd=="analyze":
         from .data import load_csv
@@ -66,14 +66,14 @@ def main(argv=None):
         if getattr(args, "multilevel", False):
             # CR-024: multi-level causal backtest on backbone axis.
             from .backtest import multilevel_backtest
-            out,_warm,_a=multilevel_backtest(code=args.code,start=args.start,cash0=args.cash0,slippage_bps=args.slippage_bps,limit_pct=args.limit_pct,profile=args.profile,weekly_pan_bottom_as_buy=args.weekly_pan_bottom_as_buy)
+            out,_warm,_a=multilevel_backtest(code=args.code,start=args.start,cash0=args.cash0,slippage_bps=args.slippage_bps,limit_pct=args.limit_pct,profile=args.profile,weekly_pan_bottom_as_buy=args.weekly_pan_bottom_as_buy,is_st=args.is_st,listing_trading_days=args.listing_trading_days)
             from pathlib import Path as _P
             _P(args.out).parent.mkdir(parents=True,exist_ok=True)
             _P(args.out).write_text(json.dumps(out,ensure_ascii=False,indent=2),encoding="utf-8")
             print(f"code={out['code']} level={out['level']} multilevel={out.get('multilevel_profile')} axis={out.get('execution_axis')} return={out['return']*100:.2f}% trades={len(out['trades'])} metrics={out.get('metrics')} blocked={out.get('blocked_count')} -> {args.out}")
         else:
             from .backtest import run_and_save
-            out=run_and_save(path=args.out,code=args.code,period=args.period,start=args.start,cash0=args.cash0,slippage_bps=args.slippage_bps,limit_pct=args.limit_pct,weekly_pan_bottom_as_buy=args.weekly_pan_bottom_as_buy)
+            out=run_and_save(path=args.out,code=args.code,period=args.period,start=args.start,cash0=args.cash0,slippage_bps=args.slippage_bps,limit_pct=args.limit_pct,weekly_pan_bottom_as_buy=args.weekly_pan_bottom_as_buy,is_st=args.is_st,listing_trading_days=args.listing_trading_days)
             print(f"code={out['code']} level={out['level']} return={out['return']*100:.2f}% trades={len(out['trades'])} metrics={out.get('metrics')} blocked={out.get('blocked_count')} -> {args.out}")
     elif args.cmd=="serve":
         from .server import serve

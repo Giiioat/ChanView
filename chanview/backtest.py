@@ -93,30 +93,38 @@ def compute_metrics(trades, equity_values, cash0=1_000_000.0):
             "num_trades": len(trades)}
 
 def limit_pct_for_code(code, is_st=False, listing_trading_days=None):
-    """CR-032 gate-2 trading-rule table (A-share daily price limits).
+    """Trading-rule table (A-share daily price limits), per CR-034/CR-035 BT-005.
 
-    Keyed by the 6-digit code prefix; ST/*ST narrows main-board limits to
-    5% (as of the 2024+ ST rules the 5% ST cap applies on main boards;
-    ChiNext/STAR ST names keep their 20% band -- callers passing is_st for
-    those boards get the board band, which matches current practice of
-    flagging risk-warning singly). New listings: the first 5 trading days
-    on ChiNext/STAR have no daily limit (registration regime); main-board
-    IPOs keep the 44%/36% first-day cascade which this helper does NOT
-    model per-day -- it returns the steady-state band and callers must not
-    rely on it for a stock's first days on main boards. BJ (北交所) 30%.
-    Returns a fraction (0.10 == 10%)."""
+    ``listing_trading_days`` is the 1-based listing-session index (first
+    session after IPO == 1); ``None`` means unknown/mature listing and the
+    steady-state band applies. Values <1 (or non-integer) raise ValueError
+    rather than silently assuming a mature stock.
+
+    No-limit IPO windows (current SSE/SZSE/BSE rules):
+    - Main board (10% steady, ST 5%): first 5 sessions unlimited.
+    - ChiNext/STAR (20% steady): first 5 sessions unlimited.
+    - Beijing (30% steady): listing day 1 only unlimited.
+    ST/*ST narrows only the 10% main-board band to 5%; ChiNext/STAR ST
+    names keep the 20% band. Returns a fraction, or None for no limit."""
     digits = "".join(ch for ch in str(code) if ch.isdigit())[-6:]
-    if digits.startswith(("300", "301", "688", "689")):
+    if listing_trading_days is not None:
+        if isinstance(listing_trading_days, bool) or int(listing_trading_days) != listing_trading_days or int(listing_trading_days) < 1:
+            raise ValueError(f"listing_trading_days must be a positive 1-based session index or None, got {listing_trading_days!r}")
+        listing_trading_days = int(listing_trading_days)
+    growth = digits.startswith(("300", "301", "688", "689"))
+    beijing = (digits[:1] in ("4", "8") or digits.startswith("920")
+               or digits.startswith(("43", "83", "87", "88")))
+    if growth:
         board = 0.20
-    elif digits[:1] in ("4", "8") or digits.startswith("920"):
-        board = 0.30
-    elif digits.startswith(("43", "83", "87", "88")):
+    elif beijing:
         board = 0.30
     else:
         board = 0.10
-    if listing_trading_days is not None and digits.startswith(("300", "301", "688", "689")):
-        if listing_trading_days <= 5:
-            return None  # no daily limit in the first 5 sessions (registration)
+    if listing_trading_days is not None:
+        if beijing and listing_trading_days == 1:
+            return None  # BSE: no limit on listing day only
+        if not beijing and listing_trading_days <= 5:
+            return None  # SSE/SZSE main + ChiNext/STAR: first 5 sessions unlimited
     if is_st and board == 0.10:
         return 0.05
     return board
@@ -130,6 +138,30 @@ def resolve_limit_pct(code, limit_pct, is_st=False, listing_trading_days=None):
     if isinstance(limit_pct, str) and limit_pct.lower() == "auto":
         return limit_pct_for_code(code, is_st=is_st, listing_trading_days=listing_trading_days)
     return float(limit_pct)
+
+
+def prev_trading_day_closes(bars):
+    """CR-035 BT-006: for each bar, the previous TRADING DAY's last close.
+
+    Exchange daily limits are prev-close x (1 +/- pct) where prev-close is
+    the prior trading day's close, fixed for the whole day. Bars are
+    assumed time-ordered; suspended/missing days simply do not appear, so
+    the reference stays the last available trading day's close. The first
+    day in the series has no reference (None)."""
+    refs = []
+    cur_day = None
+    prev_day_last = None
+    last_close = None
+    for b in bars:
+        d = b.time[:10]
+        if cur_day is None:
+            cur_day = d
+        elif d != cur_day:
+            prev_day_last = last_close
+            cur_day = d
+        refs.append(prev_day_last)
+        last_close = b.close
+    return refs
 
 
 def point_in_time_factors(raw_close_by_day, adj_close_by_day):
@@ -330,6 +362,7 @@ def causal_execute_events(bars, events, start="2026-01-01", cash0=1_000_000.0,
     prices; defaults to bars). F2: slippage_bps adverse slip, limit_pct
     blocks limit-locked / suspended executions, equity curve + metrics."""
     eb = exec_bars if exec_bars is not None else bars
+    _prev_refs = prev_trading_day_closes(eb)
     start_i = next(i for i, b in enumerate(eb) if b.time >= start)
     by_disc={}
     for e in events: by_disc.setdefault(e["discovery_idx"],[]).append(e)
@@ -339,7 +372,7 @@ def causal_execute_events(bars, events, start="2026-01-01", cash0=1_000_000.0,
     for i in range(start_i, len(eb)):
         if pending is not None:
             ev, side = pending; day=eb[i].time[:10]
-            ref = eb[i-1].close if i > 0 else None
+            ref = _prev_refs[i]  # BT-006: prev trading-day close, fixed intraday
             px = _exec_price(eb[i], side, slippage_bps, ref, limit_pct, blocked)
             filled=False; defer=False
             if px is not None:
@@ -509,7 +542,8 @@ def run_generic(code="002466", period="30m", start="2026-01-01", warmup_from=Non
 
 def multilevel_backtest(code="002466", start="2026-01-01", cash0=1_000_000.0,
                         slippage_bps=0.0, limit_pct=None, profile="standard",
-                        weekly_pan_bottom_as_buy=False,
+                        weekly_pan_bottom_as_buy=False, is_st=False,
+                        listing_trading_days=None,
                         bars_by_level=None, chain_fn=None, exec_bars=None,
                         backbone=None, sources=None):
     """CR-024 (user decision, backbone-axis execution): multi-level causal
@@ -539,7 +573,8 @@ def multilevel_backtest(code="002466", start="2026-01-01", cash0=1_000_000.0,
                                exec_bars=exec_bars if exec_bars is not None else bb,
                                multilevel=True, bars_by_level=bars_by_level,
                                profile=profile,
-                               weekly_pan_bottom_as_buy=weekly_pan_bottom_as_buy)
+                               weekly_pan_bottom_as_buy=weekly_pan_bottom_as_buy,
+                               is_st=is_st, listing_trading_days=listing_trading_days)
     out["execution_axis"] = backbone
     out["backbone"] = backbone
     out["level_sources"] = sources or {}

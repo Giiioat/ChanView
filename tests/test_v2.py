@@ -1281,3 +1281,138 @@ console.log(JSON.stringify({DATA, TOTAL, CUR, VIEW, HOVER:typeof HOVER, cleared,
     out = _json.loads(r.stdout.strip().splitlines()[-1])
     assert out["DATA"] is None and out["TOTAL"]==0 and out["CUR"] is None and out["VIEW"] is None and out["HOVER"] is None, out
     assert out["cleared"]==1 and "错误" in out["info"] and "旧图已清除" in out["meta"], out
+
+# ---------------- CR-036: BT-005 IPO windows + metadata, BT-006 intraday prev-close, NEST-001 downward combos ----------------
+
+def test_cr036_bt005_ipo_windows_and_validation():
+    from chanview.backtest import limit_pct_for_code as L
+    # main board: first 5 sessions unlimited, day 6 -> 10% (ST 5%)
+    assert L("600000", listing_trading_days=1) is None
+    assert L("600000", listing_trading_days=5) is None
+    assert L("600000", listing_trading_days=6) == 0.10
+    assert L("002466", listing_trading_days=3) is None
+    assert L("600000", listing_trading_days=6, is_st=True) == 0.05
+    # ChiNext/STAR: first 5 unlimited
+    assert L("300750", listing_trading_days=5) is None and L("300750", listing_trading_days=6) == 0.20
+    assert L("688981", listing_trading_days=1) is None and L("688981", listing_trading_days=6) == 0.20
+    # Beijing: listing day only
+    assert L("830799", listing_trading_days=1) is None and L("830799", listing_trading_days=2) == 0.30
+    assert L("920001", listing_trading_days=1) is None and L("920001", listing_trading_days=2) == 0.30
+    # mature / unknown
+    assert L("600000") == 0.10 and L("300750") == 0.20 and L("830799") == 0.30
+    # invalid listing age must not silently assume mature stock
+    for bad in (0, -1, 1.5, True):
+        try:
+            L("002466", listing_trading_days=bad); assert False, bad
+        except ValueError:
+            pass
+
+def _ev(kind, side, cat, chart, disc, price=10.0):
+    return {"kind": kind, "side": side, "cat": cat, "price": price,
+            "chart_idx": chart, "chart_time": None, "discovery_idx": disc,
+            "discovery_time": None, "engine_confirm_idx": disc,
+            "title": kind, "evidence": []}
+
+def test_cr036_bt006_prev_trading_day_close_blocks_intraday_limits():
+    from chanview.backtest import causal_execute_events, prev_trading_day_closes
+    # prev day close 10.00; day2 bar1 closes 9.20 (intraday), bar2 opens 9.00 == true limit-down (10%)
+    bars = [
+        Bar(0, "2026-01-01 15:00:00", 10, 10, 10, 10.0, 1000),
+        Bar(1, "2026-01-02 10:00:00", 10.5, 10.5, 9.2, 9.2, 1000),
+        Bar(2, "2026-01-02 10:30:00", 9.0, 9.0, 9.0, 9.0, 1000),
+        Bar(3, "2026-01-02 11:00:00", 9.5, 9.5, 9.5, 9.5, 1000),
+        Bar(4, "2026-01-05 10:00:00", 9.5, 9.5, 9.5, 9.5, 1000),
+    ]
+    assert prev_trading_day_closes(bars) == [None, 10.0, 10.0, 10.0, 9.5]
+    # BUY pending executes at bar2 open 9.00: old code ref=9.2 -> limit_up=10.12 -> filled (wrong);
+    # new code ref=10.0 -> open 9.0 is not limit-up... use limit-up mirror instead for buy below.
+    # SELL side: buy first on day1? simpler: buy fills bar1, sell pending at bar2 must block at 9.00.
+    evs = [_ev("buy1", "buy", "buy", 0, 0), _ev("sell1", "sell", "sell", 1, 1)]
+    r = causal_execute_events(bars, evs, start="2026-01-01", limit_pct=0.10)
+    assert any(b["reason"].startswith("limit_down") for b in r["blocked"]), r["blocked"]
+    # sell blocked one-shot on D+1 (not buy day) -> no SELL trade at 9.00
+    assert not any(t["side"] == "SELL" and t["exec_bar"] == 2 for t in r["trades"]), r["trades"]
+    # BUY mirror: prev close 10.0, intraday prior close 10.8, next open 11.0 == true limit-up -> blocked
+    bars_up = [
+        Bar(0, "2026-01-01 15:00:00", 10, 10, 10, 10.0, 1000),
+        Bar(1, "2026-01-02 10:00:00", 10.0, 10.8, 10.0, 10.8, 1000),
+        Bar(2, "2026-01-02 10:30:00", 11.0, 11.0, 11.0, 11.0, 1000),
+        Bar(3, "2026-01-02 11:00:00", 10.5, 10.5, 10.5, 10.5, 1000),
+    ]
+    r2 = causal_execute_events(bars_up, [_ev("buy1", "buy", "buy", 1, 1)], start="2026-01-01", limit_pct=0.10)
+    assert any(b["reason"].startswith("limit_up") for b in r2["blocked"]), r2["blocked"]
+    assert not any(t["side"] == "BUY" for t in r2["trades"]), r2["trades"]
+    # daily-axis regression: prev bar close IS prev trading day close, still blocks at limit
+    bars_d = [Bar(0, "2026-01-01", 10, 10, 10, 10.0, 100), Bar(1, "2026-01-02", 11.0, 11, 11, 11.0, 100)]
+    r3 = causal_execute_events(bars_d, [_ev("buy1", "buy", "buy", 0, 0)], start="2026-01-01", limit_pct=0.10)
+    assert r3["blocked"] and not r3["trades"], r3
+
+def test_cr036_bt005_entrypoints_propagate_metadata():
+    # API handler: limit_pct=auto&is_st=1 & listing window reflected in profile via run_generic metadata.
+    # multilevel_backtest signature forwarding (function-level) + CLI parser flags.
+    import inspect
+    import chanview.backtest as bt
+    import chanview.cli as cli
+    sig = inspect.signature(bt.multilevel_backtest)
+    assert "is_st" in sig.parameters and "listing_trading_days" in sig.parameters
+    # run_generic metadata with ST main-board
+    b = [Bar(i, f"2026-01-{1+i//8:02d} 10:00:00", 10, 11, 9, 10.5, 100) for i in range(80)]
+    # monkeypatch discovery to avoid engine cost: use cache-only pinned fixture instead
+    import pathlib as _pl
+    from chanview.data import load_csv
+    p = _pl.Path("tests/reviews/assets/data/sz002466_30m_sinaraw.csv"); assert p.exists()
+    bars = load_csv(str(p))[-200:]
+    bars = [Bar(i, x.time, x.open, x.high, x.low, x.close, x.volume) for i, x in enumerate(bars)]
+    o, _w, _a = bt.run_generic(code="002466", period="30m", start=bars[100].time[:10], bars=bars,
+                               limit_pct="auto", is_st=True)
+    assert o["profile"]["limit_pct"] == 0.05
+    o2, _w, _a = bt.run_generic(code="600000", period="30m", start=bars[100].time[:10], bars=bars,
+                                limit_pct="auto", listing_trading_days=3)
+    assert o2["profile"]["limit_pct"] is None and o2["profile"]["limit_pct_requested"] == "auto"
+    # CLI flags propagate end-to-end (stub the two backtest entrypoints)
+    orig_ras, orig_ml = bt.run_and_save, bt.multilevel_backtest
+    seen = {}
+    def _fake_ras(path=None, **kw):
+        seen.update(kw); return {"code": kw.get("code"), "level": kw.get("period"), "return": 0.0, "trades": [], "metrics": {}, "blocked_count": 0}
+    def _fake_ml(**kw):
+        seen.update(kw); return ({"code": kw.get("code"), "level": "30m", "return": 0.0, "trades": [], "metrics": {}, "blocked_count": 0, "multilevel_profile": kw.get("profile"), "execution_axis": "30m"}, [], None)
+    bt.run_and_save, bt.multilevel_backtest = _fake_ras, _fake_ml
+    try:
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as _td:
+            outp = os.path.join(_td, "r.json")
+            cli.main(["backtest", "002466", "--limit-pct", "auto", "--is-st", "--listing-trading-days", "3", "--out", outp])
+            assert seen.get("is_st") is True and seen.get("listing_trading_days") == 3 and seen.get("limit_pct") == "auto", seen
+            seen.clear()
+            cli.main(["backtest", "002466", "--limit-pct", "auto", "--listing-trading-days", "2", "--multilevel", "--out", outp])
+            assert seen.get("listing_trading_days") == 2 and seen.get("limit_pct") == "auto", seen
+    finally:
+        bt.run_and_save, bt.multilevel_backtest = orig_ras, orig_ml
+
+def test_cr036_nest001_downward_combinatorial_matrix():
+    from chanview.models import Signal, Segment, Pen
+    from chanview.multilevel import _find_causal_signal_in_span
+    bars = [Bar(i, f"2026-01-{i+1:02d}", 58, 60, 55, 58, 100) for i in range(12)]
+    cand = Signal("divergence_bottom", "buy", 55.0, 8, 8, "cand", [], seg_index=1)
+    seg1 = Segment("down", 2, 2, 58.0, 55.0, 5, 8, 8, True); seg1.peak_price = 58.0; seg1.trough_price = 55.0
+    # downward straddling seg: trough 40 outside span only -> survives (mirror of CR-021 up-straddle is down here)
+    seg0 = Segment("down", 0, 1, 60.0, 40.0, 1, 7, 7, True); seg0.peak_price = 60.0; seg0.trough_price = 40.0
+    pens_out = [Pen("down", 0, 60.0, 40.0, 1, 2, 1, 2, 0, 0), Pen("down", 1, 58.0, 55.0, 5, 8, 5, 8, 0, 0)]
+    a = _cr021_analysis(bars, [seg0, seg1], [cand], pens=pens_out)
+    assert _find_causal_signal_in_span(a, bars[3].time, bars[9].time, "buy", 50.0, "down") is cand
+    # downward pen-endpoint-only in-span break: pen endpoint inside span at 49 (<50) while bars low>=55 -> falsifies
+    pens_in = [Pen("down", 0, 56.0, 49.0, 4, 6, 4, 6, 0, 0), Pen("down", 1, 58.0, 55.0, 5, 8, 5, 8, 0, 0)]
+    a = _cr021_analysis(bars, [seg0, seg1], [cand], pens=pens_in)
+    assert _find_causal_signal_in_span(a, bars[3].time, bars[9].time, "buy", 50.0, "down") is None
+    # endpoint exactly == parent extreme survives
+    pens_eq = [Pen("down", 0, 56.0, 50.0, 4, 6, 4, 6, 0, 0), Pen("down", 1, 58.0, 55.0, 5, 8, 5, 8, 0, 0)]
+    a = _cr021_analysis(bars, [seg0, seg1], [cand], pens=pens_eq)
+    assert _find_causal_signal_in_span(a, bars[3].time, bars[9].time, "buy", 50.0, "down") is cand
+    # multi-condition combo: in-span endpoint break BUT segment unconfirmed -> survives (knowability wins)
+    seg0u = Segment("down", 0, 1, 60.0, 40.0, 1, 7, 7, False); seg0u.peak_price = 60.0; seg0u.trough_price = 40.0
+    a = _cr021_analysis(bars, [seg0u, seg1], [cand], pens=pens_in)
+    assert _find_causal_signal_in_span(a, bars[3].time, bars[9].time, "buy", 50.0, "down") is cand
+    # multi-condition combo: endpoint break confirmed AFTER candidate (seg confirm 9 > cand 8) -> survives
+    seg0l = Segment("down", 0, 1, 60.0, 40.0, 1, 7, 9, True); seg0l.peak_price = 60.0; seg0l.trough_price = 40.0
+    a = _cr021_analysis(bars, [seg0l, seg1], [cand], pens=pens_in)
+    assert _find_causal_signal_in_span(a, bars[3].time, bars[9].time, "buy", 50.0, "down") is cand
